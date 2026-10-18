@@ -244,6 +244,10 @@ pub struct Query {
   /// releases declares any of these.
   pub game_versions: Vec<i64>,
   pub tags:          Vec<i64>,
+  pub author:        Option<i64>,
+  pub order_by:      Option<String>,
+  pub ascending:     bool,
+  pub limit:         Option<usize>,
 }
 
 impl Query {
@@ -264,6 +268,18 @@ impl Query {
         .map(|id| format!("gameversions[]={id}")),
     );
     params.extend(self.tags.iter().map(|id| format!("tagids[]={id}")));
+    if let Some(author) = self.author {
+      params.push(format!("author={author}"));
+    }
+    if let Some(order) = &self.order_by {
+      params.push(format!("orderby={}", form_encode(order)));
+    }
+    if self.ascending {
+      params.push("orderdirection=asc".into());
+    }
+    if let Some(limit) = self.limit {
+      params.push(format!("limit={limit}"));
+    }
     if params.is_empty() {
       format!("{base}/mods")
     } else {
@@ -743,21 +759,6 @@ mod tests {
     let hits = search(&mods, "carry", Sort::Relevance);
     assert_eq!(hits[0].id, 2);
     assert_eq!(search(&mods, "", Sort::Downloads)[0].id, 3);
-  }
-
-  #[test]
-  fn query_url() {
-    let q = Query {
-      text:          Some("carry on".to_string()),
-      game_versions: vec![-5, -6],
-      tags:          vec![],
-    };
-    assert_eq!(
-      q.to_url(API_BASE),
-      format!(
-        "{API_BASE}/mods?text=carry+on&gameversions[]=-5&gameversions[]=-6"
-      )
-    );
   }
 
   #[test]

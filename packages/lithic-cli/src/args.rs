@@ -306,21 +306,49 @@ pub struct ModsRemoveArgs {
 
 #[derive(Debug, Args)]
 pub struct SearchArgs {
-  pub query:       Vec<String>,
+  pub query:        Vec<String>,
   #[arg(long, value_enum, default_value_t = SortArg::Relevance)]
-  pub sort:        SortArg,
+  pub sort:         SortArg,
   #[arg(long, default_value_t = 25)]
-  pub limit:       usize,
+  pub limit:        usize,
   /// Only mods with a release for this game version (the instance's by
   /// default when one is selected)
   #[arg(long, value_name = "VERSION", conflicts_with = "any_version")]
-  pub game:        Option<String>,
+  pub game:         Option<String>,
   /// Do not filter by game version
   #[arg(long)]
-  pub any_version: bool,
+  pub any_version:  bool,
   /// Fetch a fresh mod list instead of the cached one
   #[arg(long)]
-  pub refresh:     bool,
+  pub refresh:      bool,
+  /// Search full descriptions online instead of the cached summaries
+  #[arg(long)]
+  pub remote:       bool,
+  /// Category name from the mod listing (repeat to require multiple
+  /// categories)
+  #[arg(long)]
+  pub category:     Vec<String>,
+  /// Category ID used by the server (repeat for AND matching)
+  #[arg(long)]
+  pub tag_id:       Vec<i64>,
+  /// Filter online by author ID
+  #[arg(long)]
+  pub author_id:    Option<i64>,
+  /// Filter by author name
+  #[arg(long)]
+  pub author:       Option<String>,
+  #[arg(long)]
+  pub side:         Option<String>,
+  #[arg(long)]
+  pub kind:         Option<String>,
+  /// Server ordering; preserves the server's result order
+  #[arg(long, requires = "remote", value_parser = ["asset.created", "lastreleased", "downloads", "follows", "comments", "trendingpoints"])]
+  pub server_order: Option<String>,
+  #[arg(long, requires = "remote")]
+  pub ascending:    bool,
+  /// Bound an online discovery list; this is not pagination
+  #[arg(long, requires = "remote", value_parser = clap::value_parser!(u32).range(1..))]
+  pub server_limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]

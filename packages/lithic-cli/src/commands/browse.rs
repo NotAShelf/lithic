@@ -23,35 +23,54 @@ pub async fn search(ctx: &Ctx, args: SearchArgs) -> Result {
     }
   };
 
-  let pool: Vec<ModSummary> = match &game {
-    Some(game) => {
-      let target = version::minor(game);
-      let tags: Vec<i64> = ctx
+  let remote =
+    args.remote || args.author_id.is_some() || !args.tag_id.is_empty();
+  let pool: Vec<ModSummary> = if remote {
+    let game_versions: Vec<i64> = if let Some(game) = &game {
+      let minor = version::minor(game);
+      ctx
         .lithic
         .moddb
         .game_versions()
         .await?
         .into_iter()
-        .filter(|t| target.is_some() && version::minor(&t.name) == target)
+        .filter(|t| minor.is_some() && version::minor(&t.name) == minor)
         .map(|t| t.tag_id)
-        .collect();
-      if tags.is_empty() {
-        ctx.ui.warn(format!(
-          "the ModDB knows no game version like {game}; showing all mods"
-        ));
-        ctx.lithic.mod_index(freshness(args.refresh)).await?.mods
-      } else {
-        ctx
-          .lithic
-          .moddb
-          .mods(&Query {
-            game_versions: tags,
-            ..Query::default()
-          })
-          .await?
-      }
-    },
-    None => ctx.lithic.mod_index(freshness(args.refresh)).await?.mods,
+        .collect()
+    } else {
+      Vec::new()
+    };
+    if game.is_some() && game_versions.is_empty() {
+      return Err(
+        lithic_core::Error::invalid(
+          "the ModDB knows no matching game version; use --any-version to \
+           search all mods",
+        )
+        .into(),
+      );
+    }
+    ctx
+      .lithic
+      .moddb
+      .mods(&Query {
+        text: args.remote.then(|| query.clone()),
+        game_versions,
+        tags: args.tag_id,
+        author: args.author_id,
+        order_by: args.server_order.clone(),
+        ascending: args.ascending,
+        limit: args.server_limit.map(|n| n as usize),
+      })
+      .await?
+  } else {
+    ctx
+      .lithic
+      .mod_index_for(
+        game.as_deref().and_then(version::minor),
+        freshness(args.refresh),
+      )
+      .await?
+      .mods
   };
 
   let sort = match args.sort {
@@ -63,9 +82,39 @@ pub async fn search(ctx: &Ctx, args: SearchArgs) -> Result {
     SortArg::Updated => Sort::Updated,
     SortArg::Name => Sort::Name,
   };
-  let hits: Vec<&ModSummary> = moddb::search(&pool, &query, sort)
+  let ranked = if args.remote && (args.server_order.is_some() || args.ascending)
+  {
+    pool.iter().collect()
+  } else {
+    moddb::search(&pool, if args.remote { "" } else { &query }, sort)
+  };
+  let hits: Vec<&ModSummary> = ranked
     .into_iter()
     .filter(|m| !m.mod_ids.is_empty())
+    .filter(|m| {
+      args.category.iter().all(|category| {
+        m.tags.iter().any(|tag| tag.eq_ignore_ascii_case(category))
+      })
+    })
+    .filter(|m| {
+      args
+        .author
+        .as_ref()
+        .is_none_or(|author| m.author.eq_ignore_ascii_case(author))
+    })
+    .filter(|m| {
+      args.side.as_ref().is_none_or(|side| {
+        m.side
+          .as_ref()
+          .is_some_and(|s| s.eq_ignore_ascii_case(side))
+      })
+    })
+    .filter(|m| {
+      args
+        .kind
+        .as_ref()
+        .is_none_or(|kind| m.kind.eq_ignore_ascii_case(kind))
+    })
     .take(args.limit)
     .collect();
 

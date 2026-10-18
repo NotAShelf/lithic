@@ -97,6 +97,15 @@ pub enum Logo {
   Failed,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FilterChoice(Option<String>);
+
+impl fmt::Display for FilterChoice {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(self.0.as_deref().unwrap_or(&t("browse-all")))
+  }
+}
+
 #[derive(Debug)]
 struct Details {
   summary:        ModSummary,
@@ -127,6 +136,9 @@ pub struct State {
   compatible:     bool,
   favorites_only: bool,
   hide_installed: bool,
+  filters:        [FilterChoice; 4],
+  filter_choices: [Vec<FilterChoice>; 4],
+  discovery:      Option<String>,
   pool:           Option<Result<Vec<ModSummary>, String>>,
   pool_key:       Option<PoolKey>,
   request:        u64,
@@ -150,6 +162,9 @@ impl Default for State {
       compatible:     true,
       favorites_only: false,
       hide_installed: false,
+      filters:        std::array::from_fn(|_| FilterChoice::default()),
+      filter_choices: std::array::from_fn(|_| vec![FilterChoice::default()]),
+      discovery:      None,
       pool:           None,
       pool_key:       None,
       request:        0,
@@ -167,6 +182,8 @@ impl Default for State {
 pub enum Message {
   Ignore,
   Target(TargetChoice),
+  Filter(usize, FilterChoice),
+  RemoteSearch,
   Query(String),
   Sort(SortChoice),
   Compatible(bool),
@@ -308,9 +325,26 @@ impl State {
       self.sort.0
     };
     let favorites = &shared.settings.gui.favorites;
-    self.results = moddb::rank(pool, &self.query, sort)
+    let query = if self.discovery.as_ref() == Some(&self.query) {
+      ""
+    } else {
+      &self.query
+    };
+    self.results = moddb::rank(pool, query, sort)
       .into_iter()
       .filter(|&i| !pool[i].mod_ids.is_empty())
+      .filter(|&i| {
+        self.filters.iter().enumerate().all(|(field, choice)| {
+          choice.0.as_ref().is_none_or(|value| {
+            match field {
+              0 => pool[i].tags.contains(value),
+              1 => &pool[i].author == value,
+              2 => pool[i].side.as_ref() == Some(value),
+              _ => &pool[i].kind == value,
+            }
+          })
+        })
+      })
       .filter(|&i| {
         !self.favorites_only
           || pool[i].mod_ids.iter().any(|id| favorites.contains(id))
@@ -410,6 +444,51 @@ impl State {
         self.set_target(Some(choice.id), shared);
         return enter(self, shared);
       },
+      Message::Filter(field, choice) => {
+        if let Some(filter) = self.filters.get_mut(field) {
+          *filter = choice;
+        }
+        return self.refilter(shared);
+      },
+      Message::RemoteSearch => {
+        self.request += 1;
+        let request = self.request;
+        let key = self.wanted_key(shared);
+        let query = self.query.clone();
+        self.discovery = Some(query.clone());
+        self.pool = None;
+        let lithic = shared.lithic.clone();
+        return Task::perform(
+          async move {
+            let game_versions: Vec<i64> = if let Some(minor) = key {
+              lithic
+                .moddb
+                .game_versions()
+                .await
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .filter(|v| version::minor(&v.name) == Some(minor))
+                .map(|v| v.tag_id)
+                .collect()
+            } else {
+              Vec::new()
+            };
+            if key.is_some() && game_versions.is_empty() {
+              return Err(t("browse-unknown-game"));
+            }
+            lithic
+              .moddb
+              .mods(&moddb::Query {
+                text: Some(query),
+                game_versions,
+                ..Default::default()
+              })
+              .await
+              .map_err(|e| e.to_string())
+          },
+          move |result| wrap(Message::PoolLoaded(request, key, result)),
+        );
+      },
       Message::Query(q) => {
         self.query = q;
         return self.refilter(shared);
@@ -431,6 +510,7 @@ impl State {
         return self.refilter(shared);
       },
       Message::Refresh => {
+        self.discovery = None;
         self.request += 1;
         let request = self.request;
         let key = self.wanted_key(shared);
@@ -459,6 +539,24 @@ impl State {
         }
         self.pool_key = Some(key);
         self.pool = Some(result);
+        if let Some(Ok(pool)) = &self.pool {
+          let mut values: [BTreeSet<FilterChoice>; 4] =
+            std::array::from_fn(|_| BTreeSet::new());
+          for m in pool {
+            values[0]
+              .extend(m.tags.iter().cloned().map(|v| FilterChoice(Some(v))));
+            values[1].insert(FilterChoice(Some(m.author.clone())));
+            if let Some(side) = &m.side {
+              values[2].insert(FilterChoice(Some(side.clone())));
+            }
+            values[3].insert(FilterChoice(Some(m.kind.clone())));
+          }
+          self.filter_choices = values.map(|set| {
+            std::iter::once(FilterChoice::default())
+              .chain(set)
+              .collect()
+          });
+        }
         return self.refilter(shared);
       },
       Message::Installed(target, result) => {
@@ -741,6 +839,10 @@ impl State {
           .on_input(Message::Query)
           .padding([9, 12])
           .width(Fill),
+        widget::secondary(
+          t("browse-online-search"),
+          Some(Message::RemoteSearch)
+        ),
         widget::select(SortChoice::ALL, Some(self.sort), Message::Sort)
           .padding([9, 12]),
         widget::icon_button(
@@ -752,6 +854,31 @@ impl State {
       .spacing(8)
       .align_y(Center),
       filters,
+      row(
+        self
+          .filter_choices
+          .iter()
+          .enumerate()
+          .map(|(field, choices)| {
+            let label = [
+              "browse-category",
+              "browse-author",
+              "browse-filter-side",
+              "browse-kind",
+            ][field];
+            widget::field(
+              t(label),
+              widget::select(
+                choices.as_slice(),
+                Some(&self.filters[field]),
+                move |choice| Message::Filter(field, choice),
+              )
+              .width(Fill),
+              None,
+            )
+          })
+      )
+      .spacing(10),
     ]
     .spacing(10);
 
@@ -1262,6 +1389,64 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let lithic = Lithic::new(Paths::rooted(dir.path())).unwrap();
     (dir, Shared::new(lithic))
+  }
+
+  #[test]
+  fn discovery_filters_intersect_and_can_be_cleared() {
+    let (_dir, mut shared) = shared();
+    let mut pool = vec![
+      summary(1, "One", "one", 3),
+      summary(2, "Two", "two", 2),
+      summary(3, "Three", "three", 1),
+    ];
+    for m in &mut pool {
+      m.tags = vec!["Utility".into()];
+      m.side = Some("client".into());
+      m.kind = "mod".into();
+    }
+    pool[0].author = "Alice".into();
+    pool[1].author = "Bob".into();
+    pool[2].author = "Alice".into();
+    pool[2].side = Some("server".into());
+    let mut state = State::default();
+    let _ = state.update(Message::PoolLoaded(0, None, Ok(pool)), &mut shared);
+    for (field, value) in
+      [(0, "Utility"), (1, "Alice"), (2, "client"), (3, "mod")]
+    {
+      let _ = state.update(
+        Message::Filter(field, FilterChoice(Some(value.into()))),
+        &mut shared,
+      );
+    }
+    assert_eq!(state.results, [0]);
+    let _ =
+      state.update(Message::Filter(2, FilterChoice::default()), &mut shared);
+    assert_eq!(state.results, [0, 2]);
+    let _ = state.update(
+      Message::Filter(0, FilterChoice(Some("Missing".into()))),
+      &mut shared,
+    );
+    assert!(state.results.is_empty());
+  }
+
+  #[test]
+  fn server_description_matches_survive_local_summary_ranking() {
+    let (_dir, mut shared) = shared();
+    let mut state = State::default();
+    let _ =
+      state.update(Message::Query("description-only".into()), &mut shared);
+    let _ = state.update(Message::RemoteSearch, &mut shared);
+    let _ = state.update(
+      Message::PoolLoaded(
+        1,
+        None,
+        Ok(vec![summary(1, "Carry On", "carryon", 1)]),
+      ),
+      &mut shared,
+    );
+    assert_eq!(state.results, [0]);
+    let _ = state.update(Message::Query("unrelated".into()), &mut shared);
+    assert!(state.results.is_empty());
   }
 
   #[test]

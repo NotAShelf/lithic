@@ -254,6 +254,13 @@ browse-result-count = { $count ->
    *[other] { $count } mods
 }
 browse-more = Show more ({ $count } left)
+browse-all = All
+browse-category = Category
+browse-author = Author
+browse-filter-side = Side
+browse-kind = Type
+browse-online-search = Search descriptions online
+browse-unknown-game = The ModDB knows no matching game version. Turn off compatibility filtering to search all mods.
 browse-by = by { $author }
 browse-mod-heading = Mod
 browse-downloads-heading = Downloads
