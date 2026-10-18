@@ -26,7 +26,6 @@ use iced::{
 use lithic_core::{
   Cancel,
   Freshness,
-  http::Http,
   moddb::{self, ModDetails, ModSummary, Sort},
   mods::{
     InstallOptions,
@@ -220,7 +219,8 @@ pub enum Message {
   PoolLoaded(u64, PoolKey, Result<Vec<ModSummary>, String>),
   Installed(Option<String>, Result<HashMap<String, String>, String>),
   Updates(Option<String>, Result<HashMap<String, Update>, String>),
-  Logo(String, Option<Vec<u8>>),
+  Logo(String, Option<image::Handle>),
+  RetryImages,
   More,
   Favorite(String),
   FavoriteSaved(Result<(), String>),
@@ -461,17 +461,18 @@ impl State {
     let Some(Ok(pool)) = &self.pool else {
       return Task::none();
     };
-    let wanted: Vec<String> = self
+    let wanted: BTreeSet<String> = self
       .results
       .iter()
       .take(self.shown)
-      .filter_map(|&i| pool[i].logo.clone())
-      .filter(|url| !shared.logos.contains_key(url))
+      .filter_map(|&i| pool[i].logo.as_ref())
+      .filter(|url| !shared.logos.contains_key(*url))
+      .cloned()
       .collect();
     let mut tasks = Vec::new();
     for url in wanted {
       shared.logos.insert(url.clone(), Logo::Loading);
-      tasks.push(logo_task(shared.lithic.http.clone(), url, self.wrap));
+      tasks.push(crate::media::task(shared.lithic.clone(), url, self.wrap));
     }
     Task::batch(tasks)
   }
@@ -648,10 +649,23 @@ impl State {
           },
         }
       },
-      Message::Logo(url, bytes) => {
-        let logo = bytes
-          .map_or(Logo::Failed, |b| Logo::Ready(image::Handle::from_bytes(b)));
+      Message::Logo(url, handle) => {
+        let logo = handle.map_or(Logo::Failed, Logo::Ready);
         shared.logos.insert(url, logo);
+      },
+      Message::RetryImages => {
+        let failed: Vec<String> = shared
+          .logos
+          .iter()
+          .filter(|(_, logo)| matches!(logo, Logo::Failed))
+          .map(|(url, _)| url.clone())
+          .collect();
+        let mut tasks = Vec::new();
+        for url in failed {
+          shared.logos.insert(url.clone(), Logo::Loading);
+          tasks.push(crate::media::task(shared.lithic.clone(), url, wrap));
+        }
+        return Task::batch(tasks);
       },
       Message::More => {
         self.shown += PAGE;
@@ -794,8 +808,8 @@ impl State {
                 && !shared.logos.contains_key(url)
               {
                 shared.logos.insert(url.clone(), Logo::Loading);
-                tasks.push(logo_task(
-                  shared.lithic.http.clone(),
+                tasks.push(crate::media::task(
+                  shared.lithic.clone(),
                   url.clone(),
                   self.wrap,
                 ));
@@ -967,6 +981,16 @@ impl State {
           .size(12)
           .style(style::muted),
       );
+    }
+    if shared
+      .logos
+      .values()
+      .any(|logo| matches!(logo, Logo::Failed))
+    {
+      filters = filters.push(widget::secondary(
+        t("browse-retry-images"),
+        Some(Message::RetryImages),
+      ));
     }
     let mut controls = column![
       row![
@@ -1548,6 +1572,14 @@ impl State {
 
     container(
       column![header, scrollable(body).height(Length::Fixed(460.0)), row![
+        widget::secondary(
+          t("browse-retry-images"),
+          shared
+            .logos
+            .values()
+            .any(|logo| matches!(logo, Logo::Failed))
+            .then_some(Message::RetryImages)
+        ),
         space::horizontal(),
         widget::secondary(t("common-close"), Some(Message::CloseDetails))
       ],]
@@ -1558,18 +1590,6 @@ impl State {
     .style(style::dialog)
     .into()
   }
-}
-
-fn logo_task(
-  http: Http,
-  url: String,
-  wrap: fn(Message) -> AppMessage,
-) -> Task<AppMessage> {
-  let key = url.clone();
-  Task::perform(
-    async move { http.get_bytes(&url).await.ok() },
-    move |bytes| wrap(Message::Logo(key, bytes)),
-  )
 }
 
 /// `1.21.0, 1.21.1, 1.21.2` as `1.21.0 to 1.21.2`.

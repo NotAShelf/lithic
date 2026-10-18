@@ -39,16 +39,11 @@ pub fn load_images(
     if shared.logos.contains_key(key) {
       continue;
     }
-    let Some(url) = web_url(key) else {
+    if web_url(key).is_none() {
       continue;
-    };
+    }
     shared.logos.insert(key.clone(), Logo::Loading);
-    let http = shared.lithic.http.clone();
-    let key = key.clone();
-    tasks.push(Task::perform(
-      async move { http.get_bytes(&url).await.ok() },
-      move |bytes| wrap(Message::Logo(key, bytes)),
-    ));
+    tasks.push(crate::media::task(shared.lithic.clone(), key.clone(), wrap));
   }
   Task::batch(tasks)
 }

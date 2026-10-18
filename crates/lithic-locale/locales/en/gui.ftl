@@ -284,6 +284,7 @@ browse-no-comments = No comments yet.
 browse-comment-user = User #{ $id }
 browse-details-fetched = Details fetched { $time }
 browse-details-stale = Showing cached details because refresh failed.
+browse-retry-images = Retry failed images
 browse-would-install = Version { $version } fits this instance
 browse-releases = Releases
 browse-changelog = Changelog

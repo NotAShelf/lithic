@@ -1,5 +1,6 @@
 mod app;
 mod i18n;
+mod media;
 mod notify;
 mod rich;
 mod screen;
