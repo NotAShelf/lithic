@@ -153,53 +153,57 @@ type PoolKey = Option<(u64, u64)>;
 pub struct State {
   /// Wraps this view's messages, so it can live on its own page or inside
   /// an instance.
-  wrap:           fn(Message) -> AppMessage,
+  wrap:            fn(Message) -> AppMessage,
   /// Installs always go into `target`; the instance picker is hidden.
-  locked:         bool,
-  target:         Option<String>,
-  query:          String,
-  sort:           SortChoice,
-  compatible:     bool,
-  favorites_only: bool,
-  hide_installed: bool,
-  filters:        [FilterChoice; 4],
-  filter_choices: [Vec<FilterChoice>; 4],
-  discovery:      Option<String>,
-  pool:           Option<Result<Vec<ModSummary>, String>>,
-  pool_key:       Option<PoolKey>,
-  request:        u64,
-  results:        Vec<usize>,
-  shown:          usize,
-  installed:      HashMap<String, String>,
-  updates:        HashMap<String, Update>,
+  locked:          bool,
+  target:          Option<String>,
+  query:           String,
+  sort:            SortChoice,
+  compatible:      bool,
+  favorites_only:  bool,
+  hide_installed:  bool,
+  filters:         [FilterChoice; 4],
+  filter_choices:  [Vec<FilterChoice>; 4],
+  discovery:       Option<String>,
+  pool:            Option<Result<Vec<ModSummary>, String>>,
+  pool_key:        Option<PoolKey>,
+  pool_fetched_at: Option<i64>,
+  pool_error:      Option<String>,
+  request:         u64,
+  results:         Vec<usize>,
+  shown:           usize,
+  installed:       HashMap<String, String>,
+  updates:         HashMap<String, Update>,
   /// Mod ids picked to install in one go.
-  selected:       BTreeSet<String>,
-  details:        Option<Details>,
+  selected:        BTreeSet<String>,
+  details:         Option<Details>,
 }
 
 impl Default for State {
   fn default() -> Self {
     Self {
-      wrap:           AppMessage::Browse,
-      locked:         false,
-      target:         None,
-      query:          String::new(),
-      sort:           SortChoice(Sort::Downloads),
-      compatible:     true,
-      favorites_only: false,
-      hide_installed: false,
-      filters:        std::array::from_fn(|_| FilterChoice::default()),
-      filter_choices: std::array::from_fn(|_| vec![FilterChoice::default()]),
-      discovery:      None,
-      pool:           None,
-      pool_key:       None,
-      request:        0,
-      results:        Vec::new(),
-      shown:          PAGE,
-      installed:      HashMap::new(),
-      updates:        HashMap::new(),
-      selected:       BTreeSet::new(),
-      details:        None,
+      wrap:            AppMessage::Browse,
+      locked:          false,
+      target:          None,
+      query:           String::new(),
+      sort:            SortChoice(Sort::Downloads),
+      compatible:      true,
+      favorites_only:  false,
+      hide_installed:  false,
+      filters:         std::array::from_fn(|_| FilterChoice::default()),
+      filter_choices:  std::array::from_fn(|_| vec![FilterChoice::default()]),
+      discovery:       None,
+      pool:            None,
+      pool_key:        None,
+      pool_fetched_at: None,
+      pool_error:      None,
+      request:         0,
+      results:         Vec::new(),
+      shown:           PAGE,
+      installed:       HashMap::new(),
+      updates:         HashMap::new(),
+      selected:        BTreeSet::new(),
+      details:         None,
     }
   }
 }
@@ -216,7 +220,7 @@ pub enum Message {
   FavoritesOnly(bool),
   HideInstalled(bool),
   Refresh,
-  PoolLoaded(u64, PoolKey, Result<Vec<ModSummary>, String>),
+  PoolLoaded(u64, PoolKey, Result<moddb::ModIndex, String>),
   Installed(Option<String>, Result<HashMap<String, String>, String>),
   Updates(Option<String>, Result<HashMap<String, Update>, String>),
   Logo(String, Option<image::Handle>),
@@ -515,6 +519,8 @@ impl State {
         let query = self.query.clone();
         self.discovery = Some(query.clone());
         self.pool = None;
+        self.pool_fetched_at = None;
+        self.pool_error = None;
         let lithic = shared.lithic.clone();
         return Task::perform(
           async move {
@@ -542,6 +548,13 @@ impl State {
                 ..Default::default()
               })
               .await
+              .map(|mods| {
+                moddb::ModIndex {
+                  mods,
+                  fetched_at: lithic_core::fsutil::now_ms(),
+                  refresh_error: None,
+                }
+              })
               .map_err(|e| e.to_string())
           },
           move |result| wrap(Message::PoolLoaded(request, key, result)),
@@ -574,6 +587,8 @@ impl State {
         let key = self.wanted_key(shared);
         let force = self.pool_key == Some(key);
         self.pool = None;
+        self.pool_fetched_at = None;
+        self.pool_error = None;
         let lithic = shared.lithic.clone();
         let freshness = if force {
           Freshness::Refresh
@@ -585,7 +600,6 @@ impl State {
             lithic
               .mod_index_for(key, freshness)
               .await
-              .map(|index| index.mods)
               .map_err(|e| e.to_string())
           },
           move |r| wrap(Message::PoolLoaded(request, key, r)),
@@ -596,7 +610,11 @@ impl State {
           return Task::none();
         }
         self.pool_key = Some(key);
-        self.pool = Some(result);
+        self.pool = Some(result.map(|index| {
+          self.pool_fetched_at = Some(index.fetched_at);
+          self.pool_error = index.refresh_error;
+          index.mods
+        }));
         if let Some(Ok(pool)) = &self.pool {
           let mut values: [BTreeSet<FilterChoice>; 4] =
             std::array::from_fn(|_| BTreeSet::new());
@@ -1040,6 +1058,24 @@ impl State {
       .spacing(10),
     ]
     .spacing(10);
+    if let Some(fetched_at) = self.pool_fetched_at {
+      let status = if let Some(query) = &self.discovery {
+        t1("browse-online-results", "query", query.clone())
+      } else {
+        t1(
+          "browse-index-fetched",
+          "time",
+          super::format_time(fetched_at),
+        )
+      };
+      controls = controls.push(text(status).size(11).style(style::muted));
+    }
+    if let Some(error) = &self.pool_error {
+      controls = controls.push(widget::notice(
+        column![text(t("browse-index-stale")), text(error).size(12)].spacing(4),
+        Tone::Warn,
+      ));
+    }
 
     let busy = self.target_id(shared).and_then(|id| shared.busy.get(id));
     let list: Element<Message> = match &self.pool {
@@ -1655,7 +1691,17 @@ mod tests {
     pool[2].author = "Alice".into();
     pool[2].side = Some("server".into());
     let mut state = State::default();
-    let _ = state.update(Message::PoolLoaded(0, None, Ok(pool)), &mut shared);
+    let _ = state.update(
+      Message::PoolLoaded(
+        0,
+        None,
+        Ok(moddb::ModIndex {
+          mods: pool,
+          ..Default::default()
+        }),
+      ),
+      &mut shared,
+    );
     for (field, value) in
       [(0, "Utility"), (1, "Alice"), (2, "client"), (3, "mod")]
     {
@@ -1680,7 +1726,14 @@ mod tests {
     let (_dir, mut shared) = shared();
     let mut state = State::default();
     let _ = state.update(
-      Message::PoolLoaded(0, None, Ok(vec![summary(1, "One", "one", 1)])),
+      Message::PoolLoaded(
+        0,
+        None,
+        Ok(moddb::ModIndex {
+          mods: vec![summary(1, "One", "one", 1)],
+          ..Default::default()
+        }),
+      ),
       &mut shared,
     );
     let _ = state.update(Message::OpenDetails(0), &mut shared);
@@ -1737,7 +1790,10 @@ mod tests {
       Message::PoolLoaded(
         1,
         None,
-        Ok(vec![summary(1, "Carry On", "carryon", 1)]),
+        Ok(moddb::ModIndex {
+          mods: vec![summary(1, "Carry On", "carryon", 1)],
+          ..Default::default()
+        }),
       ),
       &mut shared,
     );
@@ -1753,10 +1809,30 @@ mod tests {
     let _ = s.update(Message::Refresh, &mut shared);
     let _ = s.update(Message::Refresh, &mut shared);
     let old = vec![summary(1, "Old", "old", 1)];
-    let _ = s.update(Message::PoolLoaded(1, None, Ok(old)), &mut shared);
+    let _ = s.update(
+      Message::PoolLoaded(
+        1,
+        None,
+        Ok(moddb::ModIndex {
+          mods: old,
+          ..Default::default()
+        }),
+      ),
+      &mut shared,
+    );
     assert!(s.pool.is_none(), "an older request must not win");
     let new = vec![summary(2, "New", "new", 1)];
-    let _ = s.update(Message::PoolLoaded(2, None, Ok(new)), &mut shared);
+    let _ = s.update(
+      Message::PoolLoaded(
+        2,
+        None,
+        Ok(moddb::ModIndex {
+          mods: new,
+          ..Default::default()
+        }),
+      ),
+      &mut shared,
+    );
     assert_eq!(s.results.len(), 1);
   }
 
@@ -1768,7 +1844,17 @@ mod tests {
       .map(|i| summary(i, &format!("Mod {i}"), &format!("m{i}"), i))
       .collect();
     s.request = 1;
-    let _ = s.update(Message::PoolLoaded(1, None, Ok(pool)), &mut shared);
+    let _ = s.update(
+      Message::PoolLoaded(
+        1,
+        None,
+        Ok(moddb::ModIndex {
+          mods: pool,
+          ..Default::default()
+        }),
+      ),
+      &mut shared,
+    );
     assert_eq!(s.results.len(), 100);
     assert_eq!(
       s.results[0], 99,
@@ -1815,7 +1901,17 @@ mod tests {
       .map(|i| summary(i, &format!("Mod {i}"), &format!("m{i}"), i))
       .collect();
     s.request = 1;
-    let _ = s.update(Message::PoolLoaded(1, None, Ok(pool)), &mut shared);
+    let _ = s.update(
+      Message::PoolLoaded(
+        1,
+        None,
+        Ok(moddb::ModIndex {
+          mods: pool,
+          ..Default::default()
+        }),
+      ),
+      &mut shared,
+    );
     let _ = s.update(Message::More, &mut shared);
     let _ = s.update(Message::Select("m1".into(), true), &mut shared);
     let _ = s.update(Message::Select("m2".into(), true), &mut shared);

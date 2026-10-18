@@ -63,14 +63,19 @@ pub async fn search(ctx: &Ctx, args: SearchArgs) -> Result {
       })
       .await?
   } else {
-    ctx
+    let index = ctx
       .lithic
       .mod_index_for(
         game.as_deref().and_then(version::minor),
         freshness(args.refresh),
       )
-      .await?
-      .mods
+      .await?;
+    if let Some(error) = &index.refresh_error {
+      ctx
+        .ui
+        .warn(format!("showing cached mod list; refresh failed: {error}"));
+    }
+    index.mods
   };
 
   let sort = match args.sort {

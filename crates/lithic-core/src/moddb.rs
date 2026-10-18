@@ -493,8 +493,10 @@ pub struct ModDetailsCache {
 /// The full mod list, cached on disk.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModIndex {
-  pub fetched_at: i64,
-  pub mods:       Vec<ModSummary>,
+  pub fetched_at:    i64,
+  pub mods:          Vec<ModSummary>,
+  #[serde(skip)]
+  pub refresh_error: Option<String>,
 }
 
 impl ModIndex {

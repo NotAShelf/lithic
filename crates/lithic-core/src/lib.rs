@@ -224,6 +224,7 @@ impl Lithic {
         let index = ModIndex {
           fetched_at: fsutil::now_ms(),
           mods,
+          refresh_error: None,
         };
         if let Err(e) = index.save(&path) {
           tracing::warn!("could not cache the mod index: {e}");
@@ -232,8 +233,9 @@ impl Lithic {
       },
       Err(e) => {
         match cached {
-          Some(index) => {
+          Some(mut index) => {
             tracing::warn!("using a stale mod index, refresh failed: {e}");
+            index.refresh_error = Some(e.to_string());
             Ok(index)
           },
           None => Err(e),
@@ -264,6 +266,7 @@ mod tests {
           name: name.into(),
           ..moddb::ModSummary::default()
         }],
+        refresh_error: None,
       }
     };
     index("fresh", fsutil::now_ms())
@@ -274,6 +277,7 @@ mod tests {
       .await
       .unwrap();
     assert_eq!(got.mods[0].name, "fresh");
+    assert!(got.refresh_error.is_none());
 
     index("stale", 0)
       .save(&lithic.paths.mod_index_file_for((1, 20)))
@@ -283,6 +287,10 @@ mod tests {
       .await
       .unwrap();
     assert_eq!(got.mods[0].name, "stale", "a failed refresh falls back");
+    assert!(
+      got.refresh_error.is_some(),
+      "fallback must preserve the refresh failure for callers"
+    );
     assert!(
       lithic.mod_index_for(None, Freshness::Cached).await.is_err(),
       "each version has its own cache"
