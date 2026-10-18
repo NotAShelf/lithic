@@ -17,7 +17,10 @@ pub mod progress;
 pub mod settings;
 pub mod version;
 
-use std::sync::{Arc, Mutex};
+use std::{
+  fs,
+  sync::{Arc, Mutex},
+};
 
 pub use error::{Error, Kind, Result};
 use http::Http;
@@ -146,7 +149,7 @@ impl Lithic {
         Ok(entry)
       },
       Err(error @ Error::NotFound { .. }) => {
-        let _ = std::fs::remove_file(&path);
+        let _ = fs::remove_file(&path);
         Err(error)
       },
       Err(error) => {

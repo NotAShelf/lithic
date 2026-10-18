@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use comfy_table::Cell;
 use lithic_core::{
   Freshness,
@@ -284,7 +286,7 @@ pub async fn info(ctx: &Ctx, args: InfoArgs) -> Result {
     }
   }
   if args.comments {
-    let authors: std::collections::HashMap<i64, String> = ctx
+    let authors: HashMap<i64, String> = ctx
       .lithic
       .moddb
       .authors()

@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fmt, path::PathBuf};
+use std::{collections::BTreeSet, fmt, iter::once, path::PathBuf};
 
 use iced::{
   Center,
@@ -168,7 +168,7 @@ impl State {
     });
     let groups: BTreeSet<String> =
       shared.instances.iter().map(|i| i.group.clone()).collect();
-    self.groups = std::iter::once(GroupChoice::default())
+    self.groups = once(GroupChoice::default())
       .chain(groups.into_iter().map(|g| GroupChoice(Some(g))))
       .collect();
     if !self.groups.contains(&self.group) {

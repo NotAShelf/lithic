@@ -1,6 +1,8 @@
 use std::{
+  array,
   collections::{BTreeSet, HashMap},
   fmt,
+  iter::once,
 };
 
 use iced::{
@@ -16,6 +18,7 @@ use iced::{
     column,
     container,
     image,
+    markdown,
     row,
     scrollable,
     space,
@@ -26,6 +29,7 @@ use iced::{
 use lithic_core::{
   Cancel,
   Freshness,
+  fsutil,
   moddb::{self, ModDetails, ModSummary, Sort},
   mods::{
     InstallOptions,
@@ -41,6 +45,8 @@ use super::format_count;
 use crate::{
   app::{Message as AppMessage, OpKind, Outcome, Shared, Summary},
   i18n::{t, t1, t2},
+  media,
+  rich,
   style::{self, Kind, Tone},
   task::blocking,
   widget,
@@ -109,9 +115,9 @@ impl fmt::Display for FilterChoice {
 struct Details {
   summary:          ModSummary,
   data:             Option<Result<ModDetails, String>>,
-  description:      iced::widget::markdown::Content,
+  description:      markdown::Content,
   shown_releases:   usize,
-  changelog:        Option<(i64, iced::widget::markdown::Content)>,
+  changelog:        Option<(i64, markdown::Content)>,
   comments:         Option<Result<Discussion, String>>,
   comments_loading: bool,
   fetched_at:       Option<i64>,
@@ -121,7 +127,7 @@ struct Details {
 #[derive(Debug)]
 struct Discussion {
   entries:  Vec<moddb::Comment>,
-  rendered: Vec<iced::widget::markdown::Content>,
+  rendered: Vec<markdown::Content>,
 }
 
 impl Discussion {
@@ -133,8 +139,8 @@ impl Discussion {
     let end = (self.rendered.len() + 20).min(self.entries.len());
     let mut tasks = Vec::new();
     for entry in &self.entries[self.rendered.len()..end] {
-      let content = crate::rich::parse(&entry.text);
-      tasks.push(crate::rich::load_images(&content, shared, wrap));
+      let content = rich::parse(&entry.text);
+      tasks.push(rich::load_images(&content, shared, wrap));
       self.rendered.push(content);
     }
     Task::batch(tasks)
@@ -190,8 +196,8 @@ impl Default for State {
       compatible:      true,
       favorites_only:  false,
       hide_installed:  false,
-      filters:         std::array::from_fn(|_| FilterChoice::default()),
-      filter_choices:  std::array::from_fn(|_| vec![FilterChoice::default()]),
+      filters:         array::from_fn(|_| FilterChoice::default()),
+      filter_choices:  array::from_fn(|_| vec![FilterChoice::default()]),
       discovery:       None,
       pool:            None,
       pool_key:        None,
@@ -476,7 +482,7 @@ impl State {
     let mut tasks = Vec::new();
     for url in wanted {
       shared.logos.insert(url.clone(), Logo::Loading);
-      tasks.push(crate::media::task(shared.lithic.clone(), url, self.wrap));
+      tasks.push(media::task(shared.lithic.clone(), url, self.wrap));
     }
     Task::batch(tasks)
   }
@@ -498,7 +504,7 @@ impl State {
   ) -> Task<AppMessage> {
     let wrap = self.wrap;
     match message {
-      Message::Ignore => {},
+      Message::Ignore | Message::FavoriteSaved(Ok(())) => {},
       Message::Target(choice) => {
         if self.locked {
           return Task::none();
@@ -551,7 +557,7 @@ impl State {
               .map(|mods| {
                 moddb::ModIndex {
                   mods,
-                  fetched_at: lithic_core::fsutil::now_ms(),
+                  fetched_at: fsutil::now_ms(),
                   refresh_error: None,
                 }
               })
@@ -617,7 +623,7 @@ impl State {
         }));
         if let Some(Ok(pool)) = &self.pool {
           let mut values: [BTreeSet<FilterChoice>; 4] =
-            std::array::from_fn(|_| BTreeSet::new());
+            array::from_fn(|_| BTreeSet::new());
           for m in pool {
             values[0]
               .extend(m.tags.iter().cloned().map(|v| FilterChoice(Some(v))));
@@ -627,11 +633,8 @@ impl State {
             }
             values[3].insert(FilterChoice(Some(m.kind.clone())));
           }
-          self.filter_choices = values.map(|set| {
-            std::iter::once(FilterChoice::default())
-              .chain(set)
-              .collect()
-          });
+          self.filter_choices = values
+            .map(|set| once(FilterChoice::default()).chain(set).collect());
         }
         return self.refilter(shared);
       },
@@ -681,7 +684,7 @@ impl State {
         let mut tasks = Vec::new();
         for url in failed {
           shared.logos.insert(url.clone(), Logo::Loading);
-          tasks.push(crate::media::task(shared.lithic.clone(), url, wrap));
+          tasks.push(media::task(shared.lithic.clone(), url, wrap));
         }
         return Task::batch(tasks);
       },
@@ -714,7 +717,6 @@ impl State {
           move |r| wrap(Message::FavoriteSaved(r)),
         );
       },
-      Message::FavoriteSaved(Ok(())) => {},
       Message::FavoriteSaved(Err(e)) => {
         return shared.toasts.error(t("browse-favorite-failed"), Some(e));
       },
@@ -790,7 +792,7 @@ impl State {
         self.details = Some(Details {
           summary,
           data: None,
-          description: iced::widget::markdown::Content::new(),
+          description: markdown::Content::new(),
           shown_releases: 12,
           changelog: None,
           comments: None,
@@ -813,20 +815,20 @@ impl State {
         {
           d.data = Some(result.map(|entry| {
             let entry = *entry;
-            d.description = crate::rich::parse(&entry.details.text);
+            d.description = rich::parse(&entry.details.text);
             d.fetched_at = Some(entry.fetched_at);
             d.cache_error = entry.refresh_error;
             entry.details
           }));
           let mut tasks =
-            vec![crate::rich::load_images(&d.description, shared, self.wrap)];
+            vec![rich::load_images(&d.description, shared, self.wrap)];
           if let Some(Ok(data)) = &d.data {
             for shot in &data.screenshots {
               if let Some(url) = shot.thumbnail.as_ref().or(shot.url.as_ref())
                 && !shared.logos.contains_key(url)
               {
                 shared.logos.insert(url.clone(), Logo::Loading);
-                tasks.push(crate::media::task(
+                tasks.push(media::task(
                   shared.lithic.clone(),
                   url.clone(),
                   self.wrap,
@@ -909,10 +911,9 @@ impl State {
           } else if let Some(Ok(data)) = &d.data
             && let Some(release) = data.releases.iter().find(|r| r.id == id)
           {
-            let content = crate::rich::parse(
-              release.changelog.as_deref().unwrap_or_default(),
-            );
-            let images = crate::rich::load_images(&content, shared, self.wrap);
+            let content =
+              rich::parse(release.changelog.as_deref().unwrap_or_default());
+            let images = rich::load_images(&content, shared, self.wrap);
             d.changelog = Some((id, content));
             return images;
           }
@@ -920,7 +921,7 @@ impl State {
       },
       Message::CloseDetails => self.details = None,
       Message::Open(url) => {
-        if let Some(url) = crate::rich::web_url(&url) {
+        if let Some(url) = rich::web_url(&url) {
           return Task::done(AppMessage::Open(url));
         }
       },
@@ -1059,15 +1060,16 @@ impl State {
     ]
     .spacing(10);
     if let Some(fetched_at) = self.pool_fetched_at {
-      let status = if let Some(query) = &self.discovery {
-        t1("browse-online-results", "query", query.clone())
-      } else {
-        t1(
-          "browse-index-fetched",
-          "time",
-          super::format_time(fetched_at),
-        )
-      };
+      let status = self.discovery.as_ref().map_or_else(
+        || {
+          t1(
+            "browse-index-fetched",
+            "time",
+            super::format_time(fetched_at),
+          )
+        },
+        |query| t1("browse-online-results", "query", query.clone()),
+      );
       controls = controls.push(text(status).size(11).style(style::muted));
     }
     if let Some(error) = &self.pool_error {
@@ -1465,7 +1467,8 @@ impl State {
         }
         match &d.comments {
           Some(Err(error)) => {
-            discussion = discussion.push(widget::notice(text(error), Tone::Bad))
+            discussion =
+              discussion.push(widget::notice(text(error), Tone::Bad));
           },
           Some(Ok(data)) => {
             if data.entries.is_empty() {
@@ -1486,7 +1489,7 @@ impl State {
                     space::horizontal(),
                     text(&entry.created).size(12).style(style::muted)
                   ],
-                  crate::rich::view(content, shared, Message::Open),
+                  rich::view(content, shared, Message::Open),
                 ]
                 .spacing(8),
               ));
@@ -1544,8 +1547,7 @@ impl State {
             if let Some((id, content)) = &d.changelog
               && *id == r.id
             {
-              entry =
-                entry.push(crate::rich::view(content, shared, Message::Open));
+              entry = entry.push(rich::view(content, shared, Message::Open));
             }
             entry.into()
           }))
@@ -1560,7 +1562,6 @@ impl State {
               ),
               Some(Message::MoreReleases),
             )
-            .into()
           } else {
             space().into()
           };
@@ -1591,7 +1592,7 @@ impl State {
             scrollable::Scrollbar::default()
           )),
           discussion,
-          crate::rich::view(&d.description, shared, Message::Open),
+          rich::view(&d.description, shared, Message::Open),
           row![
             text(t("browse-releases")).font(widget::bold()),
             widget::hint(t("browse-pin-hint")),

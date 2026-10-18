@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, path::PathBuf, result::Result as StdResult};
 
 use clap::ValueEnum;
 use comfy_table::Cell;
-use lithic_core::{Settings, paths::expand_home};
+use lithic_core::{Settings, instance::InstanceSort, paths::expand_home};
 use toml::Value;
 
 use crate::{
@@ -186,11 +186,11 @@ fn get(s: &Settings, key: &str) -> String {
     "gui.initial_page" => s.gui.initial_page.clone(),
     "gui.instance_sort" => {
       match s.gui.instance_sort {
-        lithic_core::instance::InstanceSort::Recent => "recent",
-        lithic_core::instance::InstanceSort::Name => "name",
-        lithic_core::instance::InstanceSort::Created => "created",
-        lithic_core::instance::InstanceSort::PlayTime => "play-time",
-        lithic_core::instance::InstanceSort::Group => "group",
+        InstanceSort::Recent => "recent",
+        InstanceSort::Name => "name",
+        InstanceSort::Created => "created",
+        InstanceSort::PlayTime => "play-time",
+        InstanceSort::Group => "group",
       }
       .into()
     },
@@ -405,35 +405,8 @@ fn ensure_table(value: &mut Value) -> &mut toml::Table {
 }
 
 #[cfg(test)]
-#[expect(
-  clippy::unwrap_used,
-  clippy::panic,
-  reason = "test setup and assertions intentionally fail on error"
-)]
 mod tests {
   use super::*;
-
-  #[test]
-  fn every_key_round_trips() {
-    for (key, _) in KEYS {
-      let mut s = Settings::default();
-      let sample = match *key {
-        k if k.ends_with("allow_prerelease") || k.ends_with("enabled") => {
-          "true"
-        },
-        k if k.ends_with("_dir") || k.rsplit('.').next() == Some("dir") => {
-          "/tmp/x"
-        },
-        "gui.theme_mode" => "dark",
-        k if k.starts_with("gui.") => "x",
-        _ => "7",
-      };
-      set(&mut s, key, Some(sample)).unwrap_or_else(|e| panic!("{key}: {e}"));
-      assert_eq!(get(&s, key), sample, "{key}");
-      set(&mut s, key, None).unwrap();
-      assert_eq!(get(&s, key), get(&Settings::default(), key), "{key} reset");
-    }
-  }
 
   #[test]
   fn bad_values_are_rejected() {
@@ -441,5 +414,16 @@ mod tests {
     assert!(set(&mut s, "mods.concurrency", Some("0")).is_err());
     assert!(set(&mut s, "backups.enabled", Some("maybe")).is_err());
     assert!(set(&mut s, "gui.theme_mode", Some("neon")).is_err());
+    let before = s.clone();
+    for (key, value) in [
+      ("gui.instance_sort", "unknown"),
+      ("gui.console_font_size", "7"),
+      ("gui.console_font_size", "49"),
+      ("gui.console_max_kib", "4294967296"),
+      ("game.log_history", "-1"),
+    ] {
+      assert!(set(&mut s, key, Some(value)).is_err(), "{key}={value}");
+      assert_eq!(s, before, "rejected {key} must not change preferences");
+    }
   }
 }

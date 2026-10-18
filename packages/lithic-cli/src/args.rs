@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use lithic_core::instance::InstanceSort;
 
 use crate::style::{CellAttr, CellColor};
 
@@ -126,8 +127,7 @@ pub enum InstanceSortArg {
 }
 
 impl InstanceSortArg {
-  pub fn core(self) -> lithic_core::instance::InstanceSort {
-    use lithic_core::instance::InstanceSort;
+  pub const fn core(self) -> InstanceSort {
     match self {
       Self::Recent => InstanceSort::Recent,
       Self::Name => InstanceSort::Name,
@@ -357,6 +357,10 @@ pub struct ModsRemoveArgs {
 }
 
 #[derive(Debug, Args)]
+#[expect(
+  clippy::struct_excessive_bools,
+  reason = "command-line flags are independent toggles"
+)]
 pub struct SearchArgs {
   pub query:        Vec<String>,
   #[arg(long, value_enum, default_value_t = SortArg::Relevance)]
@@ -414,6 +418,10 @@ pub enum SortArg {
 }
 
 #[derive(Debug, Args)]
+#[expect(
+  clippy::struct_excessive_bools,
+  reason = "command-line flags are independent toggles"
+)]
 pub struct InfoArgs {
   #[arg(value_name = "MOD")]
   pub id:        String,
@@ -476,6 +484,10 @@ pub enum PlatformArg {
 }
 
 #[derive(Debug, Args)]
+#[expect(
+  clippy::struct_excessive_bools,
+  reason = "command-line flags are independent toggles"
+)]
 pub struct LaunchArgs {
   /// Instance to start; defaults to the selected one
   pub id:         Option<String>,

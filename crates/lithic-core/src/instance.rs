@@ -26,6 +26,7 @@ use crate::{
   Lithic,
   error::{Error, IoContext, Kind, Result},
   fsutil::{self, now_ms},
+  pack::CONFIG_DIRS,
   paths::expand_home,
 };
 
@@ -434,9 +435,7 @@ impl Lithic {
         match first.as_deref() {
           Some("Logs" | "Cache" | "Backups" | "Mods") => true,
           Some("Saves") => !options.saves,
-          Some(name) if crate::pack::CONFIG_DIRS.contains(&name) => {
-            !options.mod_config
-          },
+          Some(name) if CONFIG_DIRS.contains(&name) => !options.mod_config,
           Some(name)
             if ["clientsettings.", "serverconfig.", "servermagicnumbers."]
               .iter()

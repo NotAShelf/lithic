@@ -1,7 +1,13 @@
 use std::path::PathBuf;
 
 use comfy_table::Cell;
-use lithic_core::{Error, Instance, Kind, instance::NewInstance, paths};
+use lithic_core::{
+  Error,
+  Instance,
+  Kind,
+  instance::{CloneOptions, InstanceSort, NewInstance},
+  paths,
+};
 use serde::Serialize;
 
 use super::{resolve_game_version, warn_if_not_installed};
@@ -85,7 +91,7 @@ pub async fn run(ctx: &Ctx, cmd: InstanceCommand) -> Result {
       without_mod_config,
       without_other_data,
     } => {
-      let options = lithic_core::instance::CloneOptions {
+      let options = CloneOptions {
         mods:          !without_mods,
         game_settings: !without_game_settings,
         mod_config:    !without_mod_config,
@@ -128,11 +134,7 @@ pub async fn run(ctx: &Ctx, cmd: InstanceCommand) -> Result {
   }
 }
 
-fn list(
-  ctx: &Ctx,
-  sort: lithic_core::instance::InstanceSort,
-  group: Option<&str>,
-) -> Result {
+fn list(ctx: &Ctx, sort: InstanceSort, group: Option<&str>) -> Result {
   let mut listing = ctx.lithic.list_instances()?;
   listing
     .instances

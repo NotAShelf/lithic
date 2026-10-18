@@ -1,6 +1,7 @@
 use std::{
   env,
-  io::Write,
+  fs::{self, File},
+  io::{self, Write},
   path::{Path, PathBuf},
   process::Stdio,
 };
@@ -113,9 +114,7 @@ pub async fn launch(ctx: &Ctx, args: LaunchArgs) -> Result {
       serde_json::to_string(&ready)
         .map_err(|e| Error::parse("launch handshake", e))?
     );
-    std::io::stdout()
-      .flush()
-      .map_err(|e| Error::io("stdout", e))?;
+    io::stdout().flush().map_err(|e| Error::io("stdout", e))?;
   } else {
     ctx.ui.status(format!(
       "Started {}{pid}. Waiting for the game to close.",
@@ -169,8 +168,8 @@ async fn detach(ctx: &Ctx, instance: &Instance) -> Result {
   let exe =
     env::current_exe().map_err(|e| Error::io("current executable", e))?;
   let log = instance.logs_dir().join("supervisor.log");
-  std::fs::create_dir_all(instance.logs_dir()).at(instance.logs_dir())?;
-  let err = std::fs::File::create(&log).at(&log)?;
+  fs::create_dir_all(instance.logs_dir()).at(instance.logs_dir())?;
+  let err = File::create(&log).at(&log)?;
   let mut command = Command::new(&exe);
   command
     .args(["launch", &instance.id, "--no-install", "--supervised"])

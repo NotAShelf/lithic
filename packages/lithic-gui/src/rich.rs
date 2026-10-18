@@ -4,15 +4,16 @@ use iced::{
   Task,
   widget::{button, image, markdown, rich_text},
 };
+use lithic_core::moddb::{SITE_BASE, html_to_text};
 
 use crate::{
   app::{Message as AppMessage, Shared},
+  media,
   screen::browse::{Logo, Message},
 };
 
 pub fn parse(html: &str) -> markdown::Content {
-  let source = htmd::convert(html)
-    .unwrap_or_else(|_| lithic_core::moddb::html_to_text(html, 100));
+  let source = htmd::convert(html).unwrap_or_else(|_| html_to_text(html, 100));
   markdown::Content::parse(&source)
 }
 
@@ -23,7 +24,7 @@ pub fn web_url(url: &str) -> Option<String> {
   } else if url.starts_with("//") {
     Some(format!("https:{url}"))
   } else if url.starts_with('/') {
-    Some(format!("{}{url}", lithic_core::moddb::SITE_BASE))
+    Some(format!("{SITE_BASE}{url}"))
   } else {
     None
   }
@@ -43,7 +44,7 @@ pub fn load_images(
       continue;
     }
     shared.logos.insert(key.clone(), Logo::Loading);
-    tasks.push(crate::media::task(shared.lithic.clone(), key.clone(), wrap));
+    tasks.push(media::task(shared.lithic.clone(), key.clone(), wrap));
   }
   Task::batch(tasks)
 }

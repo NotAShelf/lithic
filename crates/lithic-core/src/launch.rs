@@ -658,7 +658,7 @@ mod tests {
       .spawn_game(
         &i,
         &l.launch_spec(&i).unwrap(),
-        (&i).logs_dir().join("launch-test.log"),
+        i.logs_dir().join("launch-test.log"),
       )
       .unwrap();
     let exit = waiter.await.unwrap();
@@ -699,7 +699,7 @@ mod tests {
       .spawn_game(
         &i,
         &l.launch_spec(&i).unwrap(),
-        (&i).logs_dir().join("launch-test.log"),
+        i.logs_dir().join("launch-test.log"),
       )
       .unwrap();
     assert!(waiter.await.unwrap().success);
@@ -729,7 +729,7 @@ mod tests {
       .spawn_game(
         &i,
         &l.launch_spec(&i).unwrap(),
-        (&i).logs_dir().join("launch-test.log"),
+        i.logs_dir().join("launch-test.log"),
       )
       .unwrap();
     let handle = tokio::spawn(waiter);
@@ -777,7 +777,7 @@ mod tests {
       .spawn_game(
         &i,
         &l.launch_spec(&i).unwrap(),
-        (&i).logs_dir().join("launch-test.log"),
+        i.logs_dir().join("launch-test.log"),
       )
       .unwrap();
     let settings = i.data_dir().join("clientsettings.json");

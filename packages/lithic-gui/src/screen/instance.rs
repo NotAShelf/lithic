@@ -296,7 +296,7 @@ pub enum Message {
   Confirmed,
   Removed(Result<Vec<String>, String>),
   Deleted(Result<(), String>),
-  Cloned(Result<Instance, String>),
+  Cloned(Result<Box<Instance>, String>),
   ExportTo(PathBuf),
 
   FormName(String),
@@ -732,6 +732,7 @@ impl State {
         return shared.toasts.error(t("instance-delete-failed"), Some(e));
       },
       Message::Cloned(Ok(copy)) => {
+        let copy = *copy;
         return Task::batch([
           shared.toasts.success(t1(
             "instance-cloned",
@@ -934,7 +935,9 @@ impl State {
           return Task::none();
         }
         Task::perform(
-          blocking(move || lithic.clone_instance(&id, &name, &options)),
+          blocking(move || {
+            lithic.clone_instance(&id, &name, &options).map(Box::new)
+          }),
           |r| AppMessage::Instance(Message::Cloned(r)),
         )
       },

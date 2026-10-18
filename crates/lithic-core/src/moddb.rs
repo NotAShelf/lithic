@@ -18,7 +18,7 @@ use serde_json::Value;
 use crate::{
   error::{Error, Kind, Result},
   fsutil::{self, now_ms},
-  http::{Http, form_encode},
+  http::{Http, form_encode, hex},
   version,
 };
 
@@ -338,7 +338,7 @@ impl ModDb {
     digest.update(self.base.as_bytes());
     digest.update(b"\0");
     digest.update(id.as_bytes());
-    crate::http::hex(&digest.finalize())
+    hex(&digest.finalize())
   }
 
   /// # Errors

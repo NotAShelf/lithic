@@ -29,8 +29,18 @@ async fn browsing_cache_expires_refreshes_and_invalidates_deleted_mods() {
   let server = tokio::spawn(async move {
     loop {
       let (mut socket, _) = listener.accept().await.unwrap();
-      let mut buffer = [0; 8192];
-      socket.read(&mut buffer).await.unwrap();
+      let mut request = Vec::new();
+      let mut buffer = [0; 1024];
+      while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+        let count = socket.read(&mut buffer).await.unwrap();
+        if count == 0 {
+          break;
+        }
+        request.extend_from_slice(&buffer[..count]);
+      }
+      if !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+        continue;
+      }
       server_requests.fetch_add(1, Ordering::SeqCst);
       let response = server_body.borrow().to_string();
       let header = format!(

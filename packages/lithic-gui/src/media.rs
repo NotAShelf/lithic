@@ -3,10 +3,11 @@ use std::{path::PathBuf, time::Duration};
 use iced::{Task, widget::image::Handle};
 use lithic_core::{Lithic, fsutil, http::hex};
 use md5::{Digest, Md5};
+use tokio::{fs, task::spawn_blocking};
 
-use crate::{app::Message as AppMessage, screen::browse::Message};
+use crate::{app::Message as AppMessage, rich, screen::browse::Message};
 
-const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const MAX_AGE: Duration = Duration::from_hours(24);
 
 pub fn task(
   lithic: Lithic,
@@ -20,7 +21,7 @@ pub fn task(
 }
 
 async fn decode(bytes: Vec<u8>, cache: Option<PathBuf>) -> Option<Handle> {
-  tokio::task::spawn_blocking(move || {
+  spawn_blocking(move || {
     let decoded = image::load_from_memory(&bytes).ok()?;
     if let Some(path) = cache
       && let Err(error) = fsutil::write_atomic(&path, &bytes)
@@ -40,28 +41,27 @@ async fn decode(bytes: Vec<u8>, cache: Option<PathBuf>) -> Option<Handle> {
 }
 
 async fn load(lithic: &Lithic, url: &str) -> Option<Handle> {
-  let url = crate::rich::web_url(url)?;
+  let url = rich::web_url(url)?;
   let path = lithic
     .paths
     .cache
     .join("images")
     .join(hex(&Md5::digest(url.as_bytes())));
-  let recent = tokio::fs::metadata(&path)
+  let recent = fs::metadata(&path)
     .await
     .ok()
     .and_then(|m| m.modified().ok())
     .and_then(|time| time.elapsed().ok())
     .is_some_and(|age| age < MAX_AGE);
-  let cached = match tokio::fs::read(&path).await {
+  let cached = match fs::read(&path).await {
     Ok(bytes) => decode(bytes, None).await,
     Err(_) => None,
   };
   if recent && cached.is_some() {
     return cached;
   }
-  let bytes = match lithic.http.get_bytes(&url).await {
-    Ok(bytes) => bytes,
-    Err(_) => return cached,
+  let Ok(bytes) = lithic.http.get_bytes(&url).await else {
+    return cached;
   };
   decode(bytes, Some(path)).await.or(cached)
 }
@@ -109,7 +109,16 @@ mod tests {
       loop {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut buffer = [0; 8192];
-        socket.read(&mut buffer).await.unwrap();
+        let mut received = 0;
+        while !buffer[..received].windows(4).any(|w| w == b"\r\n\r\n") {
+          assert!(
+            received < buffer.len(),
+            "request headers exceed fixture buffer"
+          );
+          let count = socket.read(&mut buffer[received..]).await.unwrap();
+          assert_ne!(count, 0, "request ended before complete headers");
+          received += count;
+        }
         server_requests.fetch_add(1, Ordering::SeqCst);
         let bytes = response.borrow().clone();
         let header = format!(
@@ -136,9 +145,7 @@ mod tests {
       .cache
       .join("images")
       .join(hex(&Md5::digest(url.as_bytes())));
-    tokio::fs::write(path, b"corrupt cached image")
-      .await
-      .unwrap();
+    fs::write(path, b"corrupt cached image").await.unwrap();
     assert_pixels(load(&lithic, &url).await);
     assert_eq!(requests.load(Ordering::SeqCst), 3);
     server.abort();
