@@ -80,8 +80,19 @@ pub async fn run(ctx: &Ctx, cmd: InstanceCommand) -> Result {
       id,
       name,
       with_saves,
+      without_mods,
+      without_game_settings,
+      without_mod_config,
+      without_other_data,
     } => {
-      let copy = ctx.lithic.clone_instance(&id, &name, with_saves)?;
+      let options = lithic_core::instance::CloneOptions {
+        mods:          !without_mods,
+        game_settings: !without_game_settings,
+        mod_config:    !without_mod_config,
+        saves:         with_saves,
+        other_data:    !without_other_data,
+      };
+      let copy = ctx.lithic.clone_instance(&id, &name, &options)?;
       ctx.ui.success(format!("copied `{id}` to `{}`", copy.id));
       Ok(())
     },

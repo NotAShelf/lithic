@@ -170,6 +170,31 @@ impl Instance {
   }
 }
 
+#[derive(Debug, Clone, Copy)]
+#[expect(
+  clippy::struct_excessive_bools,
+  reason = "independent datasets selected for copying"
+)]
+pub struct CloneOptions {
+  pub mods:          bool,
+  pub game_settings: bool,
+  pub mod_config:    bool,
+  pub saves:         bool,
+  pub other_data:    bool,
+}
+
+impl Default for CloneOptions {
+  fn default() -> Self {
+    Self {
+      mods:          true,
+      game_settings: true,
+      mod_config:    true,
+      saves:         false,
+      other_data:    true,
+    }
+  }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct NewInstance {
   pub name:         String,
@@ -379,9 +404,8 @@ impl Lithic {
     Ok(out)
   }
 
-  /// Copies an instance: its settings and everything in its data directory
-  /// except logs and caches. Saves are copied only when `with_saves` is set.
-  /// The copy always gets its own data directory.
+  /// Copies selected instance data into an independent data directory.
+  /// Logs, caches and backups are never copied.
   ///
   /// # Errors
   /// Returns an error if the source cannot be loaded, the destination cannot
@@ -390,7 +414,7 @@ impl Lithic {
     &self,
     id: &str,
     name: &str,
-    with_saves: bool,
+    options: &CloneOptions,
   ) -> Result<Instance> {
     let source = self.instance(id)?;
     let mut copy = self.create_instance(NewInstance {
@@ -403,14 +427,22 @@ impl Lithic {
 
     let result = (|| {
       let skip = |rel: &Path| {
-        let first = rel
-          .components()
-          .next()
-          .map(|c| c.as_os_str().to_string_lossy().into_owned());
+        let first = rel.components().next();
+        let first = first.as_ref().map(|c| c.as_os_str().to_string_lossy());
         match first.as_deref() {
           Some("Logs" | "Cache" | "Backups" | "Mods") => true,
-          Some("Saves") => !with_saves,
-          _ => false,
+          Some("Saves") => !options.saves,
+          Some(name) if crate::pack::CONFIG_DIRS.contains(&name) => {
+            !options.mod_config
+          },
+          Some(name)
+            if ["clientsettings.", "serverconfig.", "servermagicnumbers."]
+              .iter()
+              .any(|prefix| name.starts_with(prefix)) =>
+          {
+            !options.game_settings
+          },
+          _ => !options.other_data,
         }
       };
       let from = source.data_dir();
@@ -418,14 +450,14 @@ impl Lithic {
         fsutil::copy_dir(&from, &copy.data_dir(), &skip)?;
       }
       let mods = source.mods_dir();
-      if mods.is_dir() {
+      if options.mods && mods.is_dir() {
         fsutil::copy_dir(&mods, &copy.mods_dir(), &|_| false)?;
       }
       let disabled = source.disabled_mods_dir();
-      if disabled.is_dir() {
+      if options.mods && disabled.is_dir() {
         fsutil::copy_dir(&disabled, &copy.disabled_mods_dir(), &|_| false)?;
       }
-      if source.lock_file().is_file() {
+      if options.mods && source.lock_file().is_file() {
         fs::copy(source.lock_file(), copy.lock_file())
           .at(source.lock_file())?;
       }
@@ -708,7 +740,9 @@ mod tests {
     fs::create_dir_all(src.data_dir().join("Logs")).unwrap();
     fs::write(src.data_dir().join("clientsettings.json"), "{}").unwrap();
 
-    let without = l.clone_instance(&src.id, "copy", false).unwrap();
+    let without = l
+      .clone_instance(&src.id, "copy", &CloneOptions::default())
+      .unwrap();
     assert!(without.mods_dir().join("a.zip").is_file());
     assert!(without.data_dir().join("clientsettings.json").is_file());
     assert!(!without.data_dir().join("Saves").exists());
@@ -718,7 +752,80 @@ mod tests {
     assert_eq!(without.notes, src.notes);
     assert_eq!(l.instance(&without.id).unwrap().notes, src.notes);
 
-    let with = l.clone_instance(&src.id, "copy", true).unwrap();
+    let with = l
+      .clone_instance(&src.id, "copy", &CloneOptions {
+        saves: true,
+        ..CloneOptions::default()
+      })
+      .unwrap();
     assert!(with.data_dir().join("Saves/w.vcdbs").is_file());
+  }
+
+  #[test]
+  fn clone_selections_do_not_leak_unselected_data_or_pins() {
+    let (_dir, lithic) = lithic();
+    let source = lithic
+      .create_instance(NewInstance {
+        name: "source".into(),
+        ..Default::default()
+      })
+      .unwrap();
+    for file in [
+      "Mods/a.zip",
+      "clientsettings.json",
+      "clientsettings.json.bkp",
+      "serverconfig.json",
+      "servermagicnumbers.json",
+      "ModConfig/a.json",
+      "Saves/world.vcdbs",
+      "Maps/map.db",
+      "Logs/client.txt",
+      "Cache/cache.bin",
+      "Backups/world.vcdbs",
+    ] {
+      let path = source.data_dir().join(file);
+      fs::create_dir_all(path.parent().unwrap()).unwrap();
+      fs::write(path, file).unwrap();
+    }
+    fs::create_dir_all(source.disabled_mods_dir()).unwrap();
+    fs::write(source.disabled_mods_dir().join("disabled.zip"), "disabled")
+      .unwrap();
+    fs::write(source.lock_file(), "{}").unwrap();
+    for selected in 0..5 {
+      let options = CloneOptions {
+        mods:          selected == 0,
+        game_settings: selected == 1,
+        mod_config:    selected == 2,
+        saves:         selected == 3,
+        other_data:    selected == 4,
+      };
+      let copy = lithic
+        .clone_instance(&source.id, &format!("copy-{selected}"), &options)
+        .unwrap();
+      for (file, expected) in [
+        ("Mods/a.zip", options.mods),
+        ("clientsettings.json", options.game_settings),
+        ("clientsettings.json.bkp", options.game_settings),
+        ("serverconfig.json", options.game_settings),
+        ("servermagicnumbers.json", options.game_settings),
+        ("ModConfig/a.json", options.mod_config),
+        ("Saves/world.vcdbs", options.saves),
+        ("Maps/map.db", options.other_data),
+      ] {
+        assert_eq!(
+          copy.data_dir().join(file).exists(),
+          expected,
+          "selection {selected}: {file}"
+        );
+      }
+      assert_eq!(
+        copy.disabled_mods_dir().join("disabled.zip").exists(),
+        options.mods
+      );
+      assert_eq!(copy.lock_file().exists(), options.mods);
+      for excluded in ["Logs", "Cache", "Backups"] {
+        assert!(!copy.data_dir().join(excluded).exists());
+      }
+    }
   }
 }

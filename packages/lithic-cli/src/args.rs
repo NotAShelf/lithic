@@ -165,11 +165,19 @@ pub enum InstanceCommand {
 
   /// Copy an instance, its mods and its settings
   Clone {
-    id:         String,
-    name:       String,
+    id:                    String,
+    name:                  String,
     /// Copy saved worlds too
     #[arg(long)]
-    with_saves: bool,
+    with_saves:            bool,
+    #[arg(long)]
+    without_mods:          bool,
+    #[arg(long)]
+    without_game_settings: bool,
+    #[arg(long)]
+    without_mod_config:    bool,
+    #[arg(long)]
+    without_other_data:    bool,
   },
 
   /// Delete an instance and its files (external data folders are kept)

@@ -28,6 +28,7 @@ use lithic_core::{
   Result as CoreResult,
   fsutil::slugify,
   game::{launchable, needs_download},
+  instance::CloneOptions,
   launch::read_tail,
   mods::{self, InstallOptions, InstalledMod, ModRef, Problem, Update},
   pack::ExportOptions,
@@ -93,8 +94,8 @@ enum Confirm {
   },
   Delete,
   Clone {
-    name:       String,
-    with_saves: bool,
+    name:    String,
+    options: CloneOptions,
   },
   Export {
     config:     bool,
@@ -274,6 +275,10 @@ pub enum Message {
   AskClone,
   CloneName(String),
   CloneSaves(bool),
+  CloneMods(bool),
+  CloneGameSettings(bool),
+  CloneModConfig(bool),
+  CloneOtherData(bool),
   AskExport,
   ExportConfig(bool),
   ExportBundle(bool),
@@ -631,7 +636,7 @@ impl State {
           .unwrap_or_default();
         self.confirm = Some(Confirm::Clone {
           name,
-          with_saves: false,
+          options: CloneOptions::default(),
         });
       },
       Message::CloneName(v) => {
@@ -640,8 +645,28 @@ impl State {
         }
       },
       Message::CloneSaves(on) => {
-        if let Some(Confirm::Clone { with_saves, .. }) = &mut self.confirm {
-          *with_saves = on;
+        if let Some(Confirm::Clone { options, .. }) = &mut self.confirm {
+          options.saves = on;
+        }
+      },
+      Message::CloneMods(on) => {
+        if let Some(Confirm::Clone { options, .. }) = &mut self.confirm {
+          options.mods = on;
+        }
+      },
+      Message::CloneGameSettings(on) => {
+        if let Some(Confirm::Clone { options, .. }) = &mut self.confirm {
+          options.game_settings = on;
+        }
+      },
+      Message::CloneModConfig(on) => {
+        if let Some(Confirm::Clone { options, .. }) = &mut self.confirm {
+          options.mod_config = on;
+        }
+      },
+      Message::CloneOtherData(on) => {
+        if let Some(Confirm::Clone { options, .. }) = &mut self.confirm {
+          options.other_data = on;
         }
       },
       Message::AskExport => {
@@ -871,13 +896,13 @@ impl State {
           AppMessage::Instance(Message::Deleted(r))
         })
       },
-      Confirm::Clone { name, with_saves } => {
+      Confirm::Clone { name, options } => {
         if name.trim().is_empty() {
-          self.confirm = Some(Confirm::Clone { name, with_saves });
+          self.confirm = Some(Confirm::Clone { name, options });
           return Task::none();
         }
         Task::perform(
-          blocking(move || lithic.clone_instance(&id, &name, with_saves)),
+          blocking(move || lithic.clone_instance(&id, &name, &options)),
           |r| AppMessage::Instance(Message::Cloned(r)),
         )
       },
@@ -1474,7 +1499,7 @@ impl State {
           Message::CloseConfirm,
         )
       },
-      Confirm::Clone { name, with_saves } => {
+      Confirm::Clone { name, options } => {
         widget::dialog(
           t("instance-clone-title"),
           column![
@@ -1486,7 +1511,19 @@ impl State {
                 .padding(8),
               None
             ),
-            checkbox(*with_saves)
+            checkbox(options.mods)
+              .label(t("instance-clone-mods"))
+              .on_toggle(Message::CloneMods),
+            checkbox(options.game_settings)
+              .label(t("instance-clone-game-settings"))
+              .on_toggle(Message::CloneGameSettings),
+            checkbox(options.mod_config)
+              .label(t("instance-clone-mod-config"))
+              .on_toggle(Message::CloneModConfig),
+            checkbox(options.other_data)
+              .label(t("instance-clone-other-data"))
+              .on_toggle(Message::CloneOtherData),
+            checkbox(options.saves)
               .label(t("instance-clone-saves"))
               .on_toggle(Message::CloneSaves),
           ]
