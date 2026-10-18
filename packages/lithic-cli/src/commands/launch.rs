@@ -1,7 +1,23 @@
-use std::path::Path;
+use std::{
+  env,
+  io::Write,
+  path::{Path, PathBuf},
+  process::Stdio,
+};
 
-use lithic_core::{Cancel, fsutil::file_name_string, game, launch};
-use serde::Serialize;
+use lithic_core::{
+  Cancel,
+  Error,
+  Instance,
+  fsutil::file_name_string,
+  game,
+  launch,
+};
+use serde::{Deserialize, Serialize};
+use tokio::{
+  io::{AsyncBufReadExt, BufReader},
+  process::Command,
+};
 
 use crate::{
   Ctx,
@@ -23,23 +39,43 @@ pub async fn launch(ctx: &Ctx, args: LaunchArgs) -> Result {
     if ctx.ui.json {
       #[derive(Serialize)]
       struct Out<'a> {
-        program: &'a Path,
-        args:    &'a [String],
-        cwd:     &'a Path,
-        env:     &'a [(String, String)],
+        program:    &'a Path,
+        args:       &'a [String],
+        cwd:        &'a Path,
+        env:        &'a [(String, String)],
+        pre_launch: &'a [String],
+        post_exit:  &'a [String],
+        hook_cwd:   PathBuf,
       }
       return Ui::print_json(&Out {
-        program: &spec.program,
-        args:    &spec.args,
-        cwd:     &spec.cwd,
-        env:     &spec.env,
+        program:    &spec.program,
+        args:       &spec.args,
+        cwd:        &spec.cwd,
+        env:        &spec.env,
+        pre_launch: &instance.launch.pre_launch,
+        post_exit:  &instance.launch.post_exit,
+        hook_cwd:   instance.data_dir(),
       });
+    }
+    if !instance.launch.pre_launch.is_empty() {
+      println!(
+        "pre-launch (cwd {}): {}",
+        instance.data_dir().display(),
+        shell_words::join(&instance.launch.pre_launch)
+      );
     }
     for (k, v) in &spec.env {
       println!("{k}={v}");
     }
     println!("cd {}", spec.cwd.display());
     println!("{}", spec.command_line());
+    if !instance.launch.post_exit.is_empty() {
+      println!(
+        "post-exit (cwd {}): {}",
+        instance.data_dir().display(),
+        shell_words::join(&instance.launch.post_exit)
+      );
+    }
     return Ok(());
   }
 
@@ -59,30 +95,46 @@ pub async fn launch(ctx: &Ctx, args: LaunchArgs) -> Result {
     result?;
   }
 
+  if args.detach {
+    return detach(ctx, &instance).await;
+  }
   let (session, waiter) = ctx.lithic.launch(&instance).await?;
   let pid = session
     .pid
     .map(|p| format!(" (pid {p})"))
     .unwrap_or_default();
-  if args.detach {
-    ctx.ui.success(format!(
-      "started {}{pid}; output goes to {}",
-      instance.name,
-      session.log_path.display()
+  if args.supervised {
+    let ready = DetachedReady {
+      pid:      session.pid,
+      log_path: session.log_path.clone(),
+    };
+    println!(
+      "{}",
+      serde_json::to_string(&ready)
+        .map_err(|e| Error::parse("launch handshake", e))?
+    );
+    std::io::stdout()
+      .flush()
+      .map_err(|e| Error::io("stdout", e))?;
+  } else {
+    ctx.ui.status(format!(
+      "Started {}{pid}. Waiting for the game to close.",
+      instance.name
     ));
-    return Ok(());
   }
-  ctx.ui.status(format!(
-    "Started {}{pid}. Waiting for the game to close.",
-    instance.name
-  ));
-
   let exit = waiter.await?;
   if exit.success || exit.stopped {
-    ctx.ui.success(format!(
-      "game closed after {}",
-      format_duration(exit.duration_ms)
-    ));
+    if let Some(error) = &exit.post_hook_error {
+      return fail(format!(
+        "the game closed, but its post-exit hook failed: {error}"
+      ));
+    }
+    if !args.supervised {
+      ctx.ui.success(format!(
+        "game closed after {}",
+        format_duration(exit.duration_ms)
+      ));
+    }
     return Ok(());
   }
   let code = exit
@@ -92,6 +144,9 @@ pub async fn launch(ctx: &Ctx, args: LaunchArgs) -> Result {
     "the game exited with {code} after {}",
     format_duration(exit.duration_ms)
   ));
+  if let Some(error) = &exit.post_hook_error {
+    ctx.ui.error(format!("post-exit hook failed: {error}"));
+  }
   for line in &exit.tail {
     eprintln!("  {line}");
   }
@@ -100,6 +155,68 @@ pub async fn launch(ctx: &Ctx, args: LaunchArgs) -> Result {
   }
   eprintln!("Full output: {}", exit.log_path.display());
   fail("")
+}
+
+#[derive(Serialize, Deserialize)]
+struct DetachedReady {
+  pid:      Option<u32>,
+  log_path: PathBuf,
+}
+
+/// Keep the launch waiter alive after the invoking terminal process returns.
+async fn detach(ctx: &Ctx, instance: &Instance) -> Result {
+  use lithic_core::error::IoContext;
+  let exe =
+    env::current_exe().map_err(|e| Error::io("current executable", e))?;
+  let log = instance.logs_dir().join("supervisor.log");
+  std::fs::create_dir_all(instance.logs_dir()).at(instance.logs_dir())?;
+  let err = std::fs::File::create(&log).at(&log)?;
+  let mut command = Command::new(&exe);
+  command
+    .args(["launch", &instance.id, "--no-install", "--supervised"])
+    .env("LITHIC_CONFIG_DIR", &ctx.lithic.paths.config)
+    .env("LITHIC_DATA_DIR", &ctx.lithic.paths.data)
+    .env("LITHIC_CACHE_DIR", &ctx.lithic.paths.cache)
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(err)
+    .kill_on_drop(false);
+  #[cfg(unix)]
+  command.process_group(0);
+  #[cfg(windows)]
+  command.creation_flags(0x0800_0000);
+  let mut child = command.spawn().map_err(|e| Error::io(&exe, e))?;
+  let stdout = child
+    .stdout
+    .take()
+    .ok_or_else(|| Error::invalid("missing launch supervisor output"))?;
+  let mut reader = BufReader::new(stdout);
+  let mut line = String::new();
+  if reader
+    .read_line(&mut line)
+    .await
+    .map_err(|e| Error::io(&exe, e))?
+    == 0
+  {
+    let _ = child.wait().await;
+    return fail(format!(
+      "detached launch failed: {}\nSupervisor log: {}",
+      launch::read_tail(&log, 16 * 1024).unwrap_or_default(),
+      log.display()
+    ));
+  }
+  let ready: DetachedReady = serde_json::from_str(&line)
+    .map_err(|e| Error::parse("launch supervisor response", e))?;
+  if ctx.ui.json {
+    return Ui::print_json(&ready);
+  }
+  ctx.ui.success(format!(
+    "started {} (pid {}); output goes to {}",
+    instance.name,
+    ready.pid.map_or_else(|| "?".into(), |p| p.to_string()),
+    ready.log_path.display()
+  ));
+  Ok(())
 }
 
 #[expect(

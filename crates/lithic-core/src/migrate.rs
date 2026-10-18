@@ -569,13 +569,13 @@ impl Lithic {
         mods_dir,
         account: get_str(t, "account_uid"),
         launch: LaunchOptions {
-          args:    get_str(t, "start_params")
+          args: get_str(t, "start_params")
             .map(|s| parse_args(&s))
             .unwrap_or_default(),
-          env:     get_str(t, "env_vars")
+          env: get_str(t, "env_vars")
             .map(|s| parse_env(&s))
             .unwrap_or_default(),
-          wrapper: Vec::new(),
+          ..LaunchOptions::default()
         },
         stats: Stats {
           created_at:     now_ms(),

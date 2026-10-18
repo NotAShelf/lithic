@@ -105,18 +105,20 @@ enum Confirm {
 
 #[derive(Debug, Default)]
 struct Form {
-  name:     String,
-  group:    String,
-  notes:    text_editor::Content,
-  game:     Option<GameChoice>,
-  account:  Option<AccountChoice>,
-  args:     String,
-  env:      text_editor::Content,
-  wrapper:  String,
-  mods_dir: Option<PathBuf>,
-  dirty:    bool,
-  saving:   bool,
-  error:    Option<String>,
+  name:       String,
+  group:      String,
+  notes:      text_editor::Content,
+  game:       Option<GameChoice>,
+  account:    Option<AccountChoice>,
+  args:       String,
+  env:        text_editor::Content,
+  wrapper:    String,
+  pre_launch: String,
+  post_exit:  String,
+  mods_dir:   Option<PathBuf>,
+  dirty:      bool,
+  saving:     bool,
+  error:      Option<String>,
 }
 
 impl Form {
@@ -146,6 +148,8 @@ impl Form {
       args: shell_words::join(&instance.launch.args),
       env: text_editor::Content::with_text(&env),
       wrapper: shell_words::join(&instance.launch.wrapper),
+      pre_launch: shell_words::join(&instance.launch.pre_launch),
+      post_exit: shell_words::join(&instance.launch.post_exit),
       mods_dir: instance.mods_dir.clone(),
       dirty: false,
       saving: false,
@@ -187,21 +191,27 @@ impl Form {
       args,
       env,
       wrapper,
+      pre_launch: shell_words::split(&self.pre_launch)
+        .map_err(|e| t1("instance-bad-hook", "error", e.to_string()))?,
+      post_exit: shell_words::split(&self.post_exit)
+        .map_err(|e| t1("instance-bad-hook", "error", e.to_string()))?,
       mods_dir: self.mods_dir.clone(),
     })
   }
 }
 
 struct Parsed {
-  name:     String,
-  group:    String,
-  notes:    String,
-  game:     Option<String>,
-  account:  Option<String>,
-  args:     Vec<String>,
-  env:      BTreeMap<String, String>,
-  wrapper:  Vec<String>,
-  mods_dir: Option<PathBuf>,
+  name:       String,
+  group:      String,
+  notes:      String,
+  game:       Option<String>,
+  account:    Option<String>,
+  args:       Vec<String>,
+  env:        BTreeMap<String, String>,
+  wrapper:    Vec<String>,
+  pre_launch: Vec<String>,
+  post_exit:  Vec<String>,
+  mods_dir:   Option<PathBuf>,
 }
 
 fn account_choice(uid: Option<&str>, shared: &Shared) -> AccountChoice {
@@ -297,6 +307,8 @@ pub enum Message {
   FormArgs(String),
   FormEnv(text_editor::Action),
   FormWrapper(String),
+  FormPreLaunch(String),
+  FormPostExit(String),
   FormPickMods,
   FormModsDir(Option<PathBuf>),
   Save,
@@ -764,6 +776,8 @@ impl State {
       Message::FormAccount(a) => self.edit(|f| f.account = Some(a)),
       Message::FormArgs(v) => self.edit(|f| f.args = v),
       Message::FormWrapper(v) => self.edit(|f| f.wrapper = v),
+      Message::FormPreLaunch(v) => self.edit(|f| f.pre_launch = v),
+      Message::FormPostExit(v) => self.edit(|f| f.post_exit = v),
       Message::FormEnv(action) => {
         let edits = action.is_edit();
         self.form.env.perform(action);
@@ -807,6 +821,8 @@ impl State {
               i.launch.args = parsed.args;
               i.launch.env = parsed.env;
               i.launch.wrapper = parsed.wrapper;
+              i.launch.pre_launch = parsed.pre_launch;
+              i.launch.post_exit = parsed.post_exit;
               i.mods_dir = parsed.mods_dir;
               Ok(())
             })
@@ -1400,6 +1416,20 @@ impl State {
           .height(110)
           .placeholder("KEY=value"),
         Some(t("instance-env-hint"))
+      ),
+      widget::field(
+        t("instance-pre-launch"),
+        widget::input("", &f.pre_launch)
+          .on_input(Message::FormPreLaunch)
+          .padding(8),
+        Some(t("instance-hook-hint"))
+      ),
+      widget::field(
+        t("instance-post-exit"),
+        widget::input("", &f.post_exit)
+          .on_input(Message::FormPostExit)
+          .padding(8),
+        Some(t("instance-hook-hint"))
       ),
       widget::field(
         t("instance-mods-dir"),

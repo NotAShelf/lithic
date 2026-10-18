@@ -260,6 +260,14 @@ fn show(ctx: &Ctx, id: Option<&str>) -> Result {
     ),
     ("Play time", format_duration(instance.stats.play_time_ms)),
   ];
+  for (label, command) in [
+    ("Pre-launch hook", &instance.launch.pre_launch),
+    ("Post-exit hook", &instance.launch.post_exit),
+  ] {
+    if !command.is_empty() {
+      rows.push((label, shell_words::join(command)));
+    }
+  }
   if !instance.launch.args.is_empty() {
     rows.push(("Game arguments", instance.launch.args.join(" ")));
   }
@@ -341,6 +349,16 @@ async fn edit(ctx: &Ctx, args: InstanceEditArgs) -> Result {
     Some(line) => Some(parse_command_line(line)?),
     None => None,
   };
+  let pre_launch = args
+    .pre_launch
+    .as_deref()
+    .map(parse_command_line)
+    .transpose()?;
+  let post_exit = args
+    .post_exit
+    .as_deref()
+    .map(parse_command_line)
+    .transpose()?;
   let mut env_changes = Vec::new();
   for pair in &args.env {
     let Some((k, v)) = pair.split_once('=') else {
@@ -382,6 +400,12 @@ async fn edit(ctx: &Ctx, args: InstanceEditArgs) -> Result {
     }
     if let Some(w) = &wrapper {
       i.launch.wrapper.clone_from(w);
+    }
+    if let Some(command) = &pre_launch {
+      i.launch.pre_launch.clone_from(command);
+    }
+    if let Some(command) = &post_exit {
+      i.launch.post_exit.clone_from(command);
     }
     for (k, v) in &env_changes {
       i.launch.env.insert(k.clone(), v.clone());

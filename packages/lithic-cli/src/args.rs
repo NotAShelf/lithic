@@ -265,6 +265,12 @@ pub struct InstanceEditArgs {
   /// Program to start the game through, such as `gamemoderun`; empty to clear
   #[arg(long, value_name = "COMMAND", allow_hyphen_values = true)]
   pub wrapper:     Option<String>,
+  /// Command before launch, parsed into arguments; empty to disable
+  #[arg(long, value_name = "COMMAND", allow_hyphen_values = true)]
+  pub pre_launch:  Option<String>,
+  /// Command after exit; empty to disable
+  #[arg(long, value_name = "COMMAND", allow_hyphen_values = true)]
+  pub post_exit:   Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -473,8 +479,8 @@ pub enum PlatformArg {
 pub struct LaunchArgs {
   /// Instance to start; defaults to the selected one
   pub id:         Option<String>,
-  /// Return right away instead of waiting for the game to exit (play time
-  /// is not recorded)
+  /// Return after launch; a background supervisor records play time and runs
+  /// hooks
   #[arg(long)]
   pub detach:     bool,
   /// Print the command instead of running it
@@ -484,6 +490,8 @@ pub struct LaunchArgs {
   /// installed
   #[arg(long)]
   pub no_install: bool,
+  #[arg(long, hide = true, conflicts_with_all = ["detach", "dry_run"])]
+  pub supervised: bool,
 }
 
 #[derive(Debug, Args)]

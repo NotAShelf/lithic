@@ -105,11 +105,13 @@ pub struct Instance {
 #[serde(default)]
 pub struct LaunchOptions {
   /// Extra arguments for the game, one per entry.
-  pub args:    Vec<String>,
-  pub env:     BTreeMap<String, String>,
+  pub args:       Vec<String>,
+  pub env:        BTreeMap<String, String>,
   /// Program the game is started through, such as `gamemoderun` or
   /// `prime-run`, with its own arguments.
-  pub wrapper: Vec<String>,
+  pub wrapper:    Vec<String>,
+  pub pre_launch: Vec<String>,
+  pub post_exit:  Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

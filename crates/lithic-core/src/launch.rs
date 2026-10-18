@@ -3,7 +3,7 @@
 use std::{
   cmp::Reverse,
   fs,
-  io::{ErrorKind, Read, Seek, SeekFrom},
+  io::{ErrorKind, Read, Seek, SeekFrom, Write},
   path::{Path, PathBuf},
   process::Stdio,
   sync::Arc,
@@ -66,15 +66,104 @@ impl Session {
 
 #[derive(Debug, Clone)]
 pub struct Exit {
-  pub code:         Option<i32>,
-  pub success:      bool,
-  pub stopped:      bool,
-  pub duration_ms:  i64,
-  pub log_path:     PathBuf,
+  pub code:            Option<i32>,
+  pub success:         bool,
+  pub stopped:         bool,
+  pub duration_ms:     i64,
+  pub log_path:        PathBuf,
   /// Last lines of the output, for showing why a launch failed.
-  pub tail:         Vec<String>,
+  pub tail:            Vec<String>,
   /// The game's crash report, if it wrote one during this session.
-  pub crash_report: Option<PathBuf>,
+  pub crash_report:    Option<PathBuf>,
+  pub post_hook_error: Option<String>,
+}
+
+struct Hook {
+  argv: Vec<String>,
+  cwd:  PathBuf,
+  env:  Vec<(String, String)>,
+}
+
+impl Hook {
+  fn new(
+    argv: &[String],
+    instance: &Instance,
+    spec: &LaunchSpec,
+  ) -> Option<Self> {
+    if argv.is_empty() {
+      return None;
+    }
+    let cwd = instance.data_dir();
+    let mut env = spec.env.clone();
+    env.extend([
+      ("LITHIC_INSTANCE_ID".into(), instance.id.clone()),
+      ("LITHIC_INSTANCE_NAME".into(), instance.name.clone()),
+      (
+        "LITHIC_INSTANCE_DIR".into(),
+        instance.dir.display().to_string(),
+      ),
+      ("LITHIC_INSTANCE_DATA_DIR".into(), cwd.display().to_string()),
+      ("LITHIC_GAME_DIR".into(), spec.cwd.display().to_string()),
+    ]);
+    Some(Self {
+      argv: argv.to_vec(),
+      cwd,
+      env,
+    })
+  }
+
+  async fn run(
+    &self,
+    phase: &str,
+    log: &Path,
+    exit: Option<(Option<i32>, bool)>,
+  ) -> Result<()> {
+    let Some((program, args)) = self.argv.split_first() else {
+      return Err(Error::invalid("empty hook command"));
+    };
+    fs::create_dir_all(&self.cwd).at(&self.cwd)?;
+    let mut out = fs::OpenOptions::new()
+      .create(true)
+      .append(true)
+      .open(log)
+      .at(log)?;
+    writeln!(out, "\n[lithic] {phase} hook").at(log)?;
+    let err = out.try_clone().at(log)?;
+    let mut command = Command::new(program);
+    command
+      .args(args)
+      .current_dir(&self.cwd)
+      .envs(self.env.iter().map(|(k, v)| (k, v)))
+      .env("LITHIC_LAUNCH_LOG", log)
+      .stdin(Stdio::null())
+      .stdout(out)
+      .stderr(err)
+      .kill_on_drop(true);
+    if let Some((code, stopped)) = exit {
+      command
+        .env(
+          "LITHIC_GAME_EXIT_CODE",
+          code.map(|n| n.to_string()).unwrap_or_default(),
+        )
+        .env(
+          "LITHIC_GAME_STOPPED",
+          if stopped { "true" } else { "false" },
+        );
+    }
+    let status = command.status().await.map_err(|error| {
+      Error::invalid(format!(
+        "cannot run {phase} hook `{program}`: {error}; output: {}",
+        log.display()
+      ))
+    })?;
+    if !status.success() {
+      return Err(Error::invalid(format!(
+        "{phase} hook exited with {status}; output: {}",
+        log.display()
+      )));
+    }
+    Ok(())
+  }
 }
 
 impl Lithic {
@@ -166,13 +255,22 @@ impl Lithic {
   )> {
     let spec = self.launch_spec(instance)?;
     self.verify_launch_session(instance).await?;
-    self.spawn_game(instance, &spec)
+    let logs = instance.logs_dir();
+    fs::create_dir_all(&logs).at(&logs)?;
+    prune_logs(&logs);
+    let log_path = logs.join(format!("launch-{}.log", now_ms()));
+    if let Some(hook) = Hook::new(&instance.launch.pre_launch, instance, &spec)
+    {
+      hook.run("pre-launch", &log_path, None).await?;
+    }
+    self.spawn_game(instance, &spec, log_path)
   }
 
   fn spawn_game(
     &self,
     instance: &Instance,
     spec: &LaunchSpec,
+    log_path: PathBuf,
   ) -> Result<(
     Session,
     impl Future<Output = Result<Exit>> + Send + 'static + use<>,
@@ -201,10 +299,12 @@ impl Lithic {
 
     let logs = instance.logs_dir();
     fs::create_dir_all(&logs).at(&logs)?;
-    prune_logs(&logs);
     let started_ms = now_ms();
-    let log_path = logs.join(format!("launch-{started_ms}.log"));
-    let out = fs::File::create(&log_path).at(&log_path)?;
+    let out = fs::OpenOptions::new()
+      .create(true)
+      .append(true)
+      .open(&log_path)
+      .at(&log_path)?;
     let err = out.try_clone().at(&log_path)?;
 
     let mut cmd = Command::new(&spec.program);
@@ -240,6 +340,7 @@ impl Lithic {
     let lithic = self.clone();
     let instance_id = instance.id.clone();
     let game_logs = instance.game_logs_dir();
+    let post_hook = Hook::new(&instance.launch.post_exit, instance, spec);
     let waiter = async move {
       let mut stopped = false;
       let status = tokio::select! {
@@ -269,14 +370,25 @@ impl Lithic {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .filter(|t| i64::try_from(t.as_millis()).unwrap_or(0) >= started_ms)
         .map(|_| crash);
+      let game_tail = tail(&log_path, 12);
+      let post_hook_error = if let Some(hook) = post_hook {
+        hook
+          .run("post-exit", &log_path, Some((status.code(), stopped)))
+          .await
+          .err()
+          .map(|e| e.to_string())
+      } else {
+        None
+      };
       Ok(Exit {
         code: status.code(),
         success: status.success(),
         stopped,
         duration_ms: ended_ms - started_ms,
-        tail: tail(&log_path, 12),
+        tail: game_tail,
         log_path,
         crash_report,
+        post_hook_error,
       })
     };
     Ok((session, waiter))
@@ -510,8 +622,13 @@ mod tests {
     fs::write(&exe, "#!/bin/sh\necho started \"$1\"\nexit 3\n").unwrap();
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let (session, waiter) =
-      l.spawn_game(&i, &l.launch_spec(&i).unwrap()).unwrap();
+    let (session, waiter) = l
+      .spawn_game(
+        &i,
+        &l.launch_spec(&i).unwrap(),
+        (&i).logs_dir().join("launch-test.log"),
+      )
+      .unwrap();
     let exit = waiter.await.unwrap();
     assert_eq!(exit.code, Some(3));
     assert!(!exit.success);
@@ -546,7 +663,13 @@ mod tests {
     .unwrap();
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
 
-    let (_, waiter) = l.spawn_game(&i, &l.launch_spec(&i).unwrap()).unwrap();
+    let (_, waiter) = l
+      .spawn_game(
+        &i,
+        &l.launch_spec(&i).unwrap(),
+        (&i).logs_dir().join("launch-test.log"),
+      )
+      .unwrap();
     assert!(waiter.await.unwrap().success);
     let next = l
       .create_instance(NewInstance {
@@ -570,8 +693,13 @@ mod tests {
     let exe = l.game_install("1.21.5").unwrap().path.join("Vintagestory");
     fs::write(&exe, "#!/bin/sh\nexec sleep 30\n").unwrap();
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
-    let (session, waiter) =
-      l.spawn_game(&i, &l.launch_spec(&i).unwrap()).unwrap();
+    let (session, waiter) = l
+      .spawn_game(
+        &i,
+        &l.launch_spec(&i).unwrap(),
+        (&i).logs_dir().join("launch-test.log"),
+      )
+      .unwrap();
     let handle = tokio::spawn(waiter);
     session.stop();
     let exit = timeout(Duration::from_secs(10), handle)
@@ -589,7 +717,14 @@ mod tests {
     // A directory where the cleanup list should be makes recording it fail.
     fs::create_dir_all(l.paths.session_cleanup_file()).unwrap();
 
-    assert!(l.spawn_game(&i, &l.launch_spec(&i).unwrap()).is_err());
+    assert!(
+      l.spawn_game(
+        &i,
+        &l.launch_spec(&i).unwrap(),
+        i.logs_dir().join("launch-test.log")
+      )
+      .is_err()
+    );
     let settings = i.data_dir().join("clientsettings.json");
     assert!(
       fs::read_to_string(&settings).map_or(true, |s| !s.contains("sessionkey"))
@@ -606,8 +741,13 @@ mod tests {
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
     l.login_once_for_test("u1").unwrap();
 
-    let (_session, waiter) =
-      l.spawn_game(&i, &l.launch_spec(&i).unwrap()).unwrap();
+    let (_session, waiter) = l
+      .spawn_game(
+        &i,
+        &l.launch_spec(&i).unwrap(),
+        (&i).logs_dir().join("launch-test.log"),
+      )
+      .unwrap();
     let settings = i.data_dir().join("clientsettings.json");
     assert!(
       fs::read_to_string(&settings)
@@ -627,6 +767,145 @@ mod tests {
         .unwrap()
         .contains("u1"),
       "the next start checks again in case the game writes it back"
+    );
+  }
+
+  #[cfg(unix)]
+  fn game_script(lithic: &Lithic, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let exe = lithic
+      .game_install("1.21.5")
+      .unwrap()
+      .path
+      .join("Vintagestory");
+    fs::write(&exe, script).unwrap();
+    fs::set_permissions(exe, fs::Permissions::from_mode(0o755)).unwrap();
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn hooks_surround_the_game_and_receive_instance_context() {
+    let (_dir, lithic, mut instance) = setup();
+    game_script(
+      &lithic,
+      "#!/bin/sh\ndata=${1#--dataPath=}\nprintf 'game\\n' >> \
+       \"$data/order\"\necho game-output\nexit 3\n",
+    );
+    instance
+      .launch
+      .env
+      .insert("HOOK_VALUE".into(), "value with spaces".into());
+    instance.launch.pre_launch = vec![
+      "/bin/sh".into(),
+      "-c".into(),
+      "printf 'pre:%s:%s:%s\\n' \"$LITHIC_INSTANCE_ID\" \"$HOOK_VALUE\" \
+       \"$1\" > order; echo pre-output"
+        .into(),
+      "hook".into(),
+      "literal argument with spaces".into(),
+    ];
+    instance.launch.post_exit = vec![
+      "/bin/sh".into(),
+      "-c".into(),
+      "printf 'post:%s:%s\\n' \"$LITHIC_GAME_EXIT_CODE\" \
+       \"$LITHIC_GAME_STOPPED\" >> order; echo post-output"
+        .into(),
+    ];
+    let (_, waiter) = lithic.launch(&instance).await.unwrap();
+    let exit = waiter.await.unwrap();
+    assert_eq!(exit.code, Some(3));
+    assert!(!exit.success);
+    assert!(exit.post_hook_error.is_none());
+    assert_eq!(
+      fs::read_to_string(instance.data_dir().join("order")).unwrap(),
+      "pre:play:value with spaces:literal argument with \
+       spaces\ngame\npost:3:false\n"
+    );
+    assert_eq!(exit.tail.last().map(String::as_str), Some("game-output"));
+    let log = fs::read_to_string(exit.log_path).unwrap();
+    assert!(log.contains("pre-output") && log.contains("post-output"));
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn failed_pre_hook_blocks_game_and_post_hook() {
+    let (_dir, lithic, mut instance) = setup();
+    game_script(
+      &lithic,
+      "#!/bin/sh\ndata=${1#--dataPath=}\ntouch \"$data/game-started\"\n",
+    );
+    instance.launch.pre_launch = vec![
+      "/bin/sh".into(),
+      "-c".into(),
+      "echo preparation-failed; exit 7".into(),
+    ];
+    instance.launch.post_exit =
+      vec!["/bin/sh".into(), "-c".into(), "touch post-started".into()];
+    let error = lithic.launch(&instance).await.err().unwrap().to_string();
+    assert!(error.contains("pre-launch") && error.contains('7'));
+    assert!(!instance.data_dir().join("game-started").exists());
+    assert!(!instance.data_dir().join("post-started").exists());
+    assert!(
+      lithic
+        .instance(&instance.id)
+        .unwrap()
+        .stats
+        .last_played_at
+        .is_none()
+    );
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn post_hook_failure_does_not_turn_success_into_a_game_crash() {
+    let (_dir, lithic, mut instance) = setup();
+    game_script(&lithic, "#!/bin/sh\necho game-ok\nexit 0\n");
+    instance.launch.post_exit = vec![
+      "/bin/sh".into(),
+      "-c".into(),
+      "echo backup-failed; exit 8".into(),
+    ];
+    let (_, waiter) = lithic.launch(&instance).await.unwrap();
+    let exit = waiter.await.unwrap();
+    assert!(exit.success);
+    assert_eq!(exit.code, Some(0));
+    assert!(
+      exit
+        .post_hook_error
+        .as_ref()
+        .is_some_and(|e| e.contains("post-exit") && e.contains('8'))
+    );
+    assert_eq!(exit.tail, ["game-ok"]);
+    assert!(
+      lithic
+        .instance(&instance.id)
+        .unwrap()
+        .stats
+        .last_played_at
+        .is_some()
+    );
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn post_hook_runs_after_a_requested_stop() {
+    let (_dir, lithic, mut instance) = setup();
+    game_script(&lithic, "#!/bin/sh\nexec sleep 30\n");
+    instance.launch.post_exit = vec![
+      "/bin/sh".into(),
+      "-c".into(),
+      "printf '%s' \"$LITHIC_GAME_STOPPED\" > stopped".into(),
+    ];
+    let (session, waiter) = lithic.launch(&instance).await.unwrap();
+    session.stop();
+    let exit = timeout(Duration::from_secs(10), waiter)
+      .await
+      .unwrap()
+      .unwrap();
+    assert!(exit.stopped);
+    assert_eq!(
+      fs::read_to_string(instance.data_dir().join("stopped")).unwrap(),
+      "true"
     );
   }
 }

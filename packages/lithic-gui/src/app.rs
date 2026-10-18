@@ -588,9 +588,22 @@ impl App {
           .instance(&id)
           .map_or_else(|| id.clone(), |i| i.name.clone());
         let toast = match result {
+          Ok(exit)
+            if (exit.success || exit.stopped)
+              && exit.post_hook_error.is_some() =>
+          {
+            self.shared.toasts.error(
+              t1("launch-post-hook-failed", "name", name),
+              exit.post_hook_error,
+            )
+          },
           Ok(exit) if exit.success || exit.stopped => Task::none(),
           Ok(exit) => {
             let mut detail = exit.tail.join("\n");
+            if let Some(error) = &exit.post_hook_error {
+              let _ =
+                write!(detail, "\n\n{}: {error}", t("instance-post-exit"));
+            }
             if let Some(crash) = &exit.crash_report {
               let _ = write!(
                 detail,
