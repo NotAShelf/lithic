@@ -21,8 +21,6 @@ use crate::{
   instance::Instance,
 };
 
-const KEPT_LOGS: usize = 10;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchSpec {
   pub program: PathBuf,
@@ -257,7 +255,7 @@ impl Lithic {
     self.verify_launch_session(instance).await?;
     let logs = instance.logs_dir();
     fs::create_dir_all(&logs).at(&logs)?;
-    prune_logs(&logs);
+    prune_logs(&logs, self.settings()?.game.log_history);
     let log_path = logs.join(format!("launch-{}.log", now_ms()));
     if let Some(hook) = Hook::new(&instance.launch.pre_launch, instance, &spec)
     {
@@ -473,7 +471,10 @@ impl Drop for SessionGuard {
   }
 }
 
-fn prune_logs(dir: &Path) {
+fn prune_logs(dir: &Path, keep: usize) {
+  if keep == 0 {
+    return;
+  }
   let Ok(entries) = fs::read_dir(dir) else {
     return;
   };
@@ -482,11 +483,11 @@ fn prune_logs(dir: &Path) {
     .map(|e| e.path())
     .filter(|p| fsutil::file_name_string(p).starts_with("launch-"))
     .collect();
-  if logs.len() < KEPT_LOGS {
+  if logs.len() < keep {
     return;
   }
   logs.sort();
-  for old in &logs[..logs.len() + 1 - KEPT_LOGS] {
+  for old in &logs[..logs.len() + 1 - keep] {
     let _ = fs::remove_file(old);
   }
 }
@@ -598,13 +599,44 @@ mod tests {
   }
 
   #[test]
-  fn old_launch_logs_are_pruned() {
-    let d = tempfile::tempdir().unwrap();
-    for n in 0..12 {
-      fs::write(d.path().join(format!("launch-{n:03}.log")), "").unwrap();
+  fn history_limits_keep_newest_launches_and_leave_other_logs_alone() {
+    for (keep, expected) in [
+      (0, vec![
+        "launch-000.log",
+        "launch-001.log",
+        "launch-002.log",
+        "launch-003.log",
+        "launch-004.log",
+        "launch-005.log",
+        "launch-006.log",
+      ]),
+      (1, vec!["launch-006.log"]),
+      (3, vec![
+        "launch-004.log",
+        "launch-005.log",
+        "launch-006.log",
+      ]),
+    ] {
+      let dir = tempfile::tempdir().unwrap();
+      for n in 0..6 {
+        fs::write(dir.path().join(format!("launch-{n:03}.log")), "old output")
+          .unwrap();
+      }
+      fs::write(dir.path().join("client-main.log"), "game output").unwrap();
+      prune_logs(dir.path(), keep);
+      fs::write(dir.path().join("launch-006.log"), "new output").unwrap();
+      let mut names: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| fsutil::file_name_string(&entry.unwrap().path()))
+        .filter(|name| name.starts_with("launch-"))
+        .collect();
+      names.sort();
+      assert_eq!(names, expected, "history {keep}");
+      assert_eq!(
+        fs::read_to_string(dir.path().join("client-main.log")).unwrap(),
+        "game output"
+      );
     }
-    prune_logs(d.path());
-    assert_eq!(fs::read_dir(d.path()).unwrap().count(), KEPT_LOGS - 1);
   }
 
   #[tokio::test]

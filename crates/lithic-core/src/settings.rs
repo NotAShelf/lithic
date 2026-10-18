@@ -76,7 +76,7 @@ impl Default for BackupSettings {
   }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GameSettings {
   /// Where downloaded game builds are unpacked. Defaults to `<data>/game`.
@@ -84,27 +84,45 @@ pub struct GameSettings {
   /// Where `lithic game download` saves archives. Defaults to the user's
   /// download directory.
   pub download_dir: Option<PathBuf>,
+  /// Launch logs kept per instance, including the current launch; zero keeps
+  /// all.
+  pub log_history:  usize,
+}
+
+impl Default for GameSettings {
+  fn default() -> Self {
+    Self {
+      install_dir:  None,
+      download_dir: None,
+      log_history:  10,
+    }
+  }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GuiSettings {
   /// `system`, `light`, `dark`, or `preset`.
-  pub theme_mode:    String,
-  pub theme_preset:  String,
-  pub initial_page:  String,
-  pub favorites:     BTreeSet<String>,
-  pub instance_sort: InstanceSort,
+  pub theme_mode:        String,
+  pub theme_preset:      String,
+  pub initial_page:      String,
+  pub favorites:         BTreeSet<String>,
+  pub instance_sort:     InstanceSort,
+  pub console_font_size: u16,
+  /// Maximum log-view tail in KiB; zero reads the whole file.
+  pub console_max_kib:   u32,
 }
 
 impl Default for GuiSettings {
   fn default() -> Self {
     Self {
-      theme_mode:    "system".to_string(),
-      theme_preset:  String::new(),
-      initial_page:  "instances".to_string(),
-      favorites:     BTreeSet::new(),
-      instance_sort: InstanceSort::default(),
+      theme_mode:        "system".to_string(),
+      theme_preset:      String::new(),
+      initial_page:      "instances".to_string(),
+      favorites:         BTreeSet::new(),
+      instance_sort:     InstanceSort::default(),
+      console_font_size: 12,
+      console_max_kib:   512,
     }
   }
 }

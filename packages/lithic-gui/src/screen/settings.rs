@@ -37,6 +37,59 @@ use crate::{
 
 const CONTROL_WIDTH: f32 = 220.0;
 
+pub const CONSOLE_FONT_SIZES: [u16; 12] =
+  [8, 10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ConsoleBuffer(u32);
+
+impl ConsoleBuffer {
+  const ALL: [Self; 7] = [
+    Self(0),
+    Self(64),
+    Self(128),
+    Self(256),
+    Self(512),
+    Self(1024),
+    Self(4096),
+  ];
+}
+
+impl fmt::Display for ConsoleBuffer {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    if self.0 == 0 {
+      f.write_str(&t("settings-unlimited"))
+    } else {
+      f.write_str(&t1("settings-console-buffer-value", "count", self.0))
+    }
+  }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LogHistory(usize);
+
+impl LogHistory {
+  const ALL: [Self; 7] = [
+    Self(0),
+    Self(1),
+    Self(5),
+    Self(10),
+    Self(25),
+    Self(50),
+    Self(100),
+  ];
+}
+
+impl fmt::Display for LogHistory {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    if self.0 == 0 {
+      f.write_str(&t("settings-unlimited"))
+    } else {
+      f.write_str(&t1("settings-log-history-value", "count", self.0))
+    }
+  }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
   System,
@@ -210,6 +263,9 @@ pub enum Change {
   BackupsKeep(usize),
   BackupDir(Option<PathBuf>),
   GameDir(Option<PathBuf>),
+  ConsoleFont(u16),
+  ConsoleBuffer(u32),
+  LogHistory(usize),
 }
 
 impl Change {
@@ -225,6 +281,9 @@ impl Change {
       Self::BackupsKeep(n) => s.backups.keep = *n,
       Self::BackupDir(dir) => s.backups.dir.clone_from(dir),
       Self::GameDir(dir) => s.game.install_dir.clone_from(dir),
+      Self::ConsoleFont(size) => s.gui.console_font_size = (*size).clamp(8, 48),
+      Self::ConsoleBuffer(kib) => s.gui.console_max_kib = *kib,
+      Self::LogHistory(count) => s.game.log_history = *count,
     }
   }
 }
@@ -386,6 +445,36 @@ fn general(shared: &Shared) -> Vec<Element<'_, Message>> {
       StartPage::ALL,
       Some(StartPage::from_key(&s.gui.initial_page)),
       |p| Message::Change(Change::StartPage(p)),
+    )
+    .width(CONTROL_WIDTH),
+  ));
+  rows.push(widget::setting_row(
+    t("settings-console-font"),
+    None,
+    widget::select(
+      CONSOLE_FONT_SIZES,
+      Some(s.gui.console_font_size.clamp(8, 48)),
+      |size| Message::Change(Change::ConsoleFont(size)),
+    )
+    .width(CONTROL_WIDTH),
+  ));
+  rows.push(widget::setting_row(
+    t("settings-console-buffer"),
+    Some(t("settings-console-buffer-hint")),
+    widget::select(
+      ConsoleBuffer::ALL,
+      Some(ConsoleBuffer(s.gui.console_max_kib)),
+      |size| Message::Change(Change::ConsoleBuffer(size.0)),
+    )
+    .width(CONTROL_WIDTH),
+  ));
+  rows.push(widget::setting_row(
+    t("settings-log-history"),
+    Some(t("settings-log-history-hint")),
+    widget::select(
+      LogHistory::ALL,
+      Some(LogHistory(s.game.log_history)),
+      |count| Message::Change(Change::LogHistory(count.0)),
     )
     .width(CONTROL_WIDTH),
   ));

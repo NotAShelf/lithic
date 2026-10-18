@@ -1,12 +1,19 @@
 use std::{collections::BTreeMap, path::PathBuf, result::Result as StdResult};
 
+use clap::ValueEnum;
 use comfy_table::Cell;
 use lithic_core::{Settings, paths::expand_home};
 use toml::Value;
 
 use crate::{
   Ctx,
-  args::{SettingsCommand, TableCommand, TableName, TablePart},
+  args::{
+    InstanceSortArg,
+    SettingsCommand,
+    TableCommand,
+    TableName,
+    TablePart,
+  },
   style::{CellAttr, CellColor, TableStyle},
   ui::{Result, Ui, fail},
 };
@@ -19,7 +26,7 @@ const KEYS: &[(&str, &str)] = &[
   ),
   (
     "mods.index_max_age_hours",
-    "hours before the ModDB mod list is fetched again",
+    "hours before ModDB lists and browsing details are fetched again",
   ),
   ("mods.concurrency", "parallel downloads"),
   (
@@ -33,9 +40,22 @@ const KEYS: &[(&str, &str)] = &[
     "game.download_dir",
     "where `lithic game download` saves files",
   ),
+  ("game.log_history", "launch logs per instance; 0 keeps all"),
   ("gui.theme_mode", "system, light, dark or preset"),
   ("gui.theme_preset", "theme used when theme_mode is preset"),
   ("gui.initial_page", "page the GUI opens on"),
+  (
+    "gui.instance_sort",
+    "recent, name, created, play-time or group",
+  ),
+  (
+    "gui.console_font_size",
+    "console text size, from 8 to 48 pixels",
+  ),
+  (
+    "gui.console_max_kib",
+    "log-view tail in KiB; 0 reads the whole file",
+  ),
 ];
 
 #[expect(
@@ -160,9 +180,22 @@ fn get(s: &Settings, key: &str) -> String {
     "backups.keep" => s.backups.keep.to_string(),
     "game.install_dir" => path(&s.game.install_dir),
     "game.download_dir" => path(&s.game.download_dir),
+    "game.log_history" => s.game.log_history.to_string(),
     "gui.theme_mode" => s.gui.theme_mode.clone(),
     "gui.theme_preset" => s.gui.theme_preset.clone(),
     "gui.initial_page" => s.gui.initial_page.clone(),
+    "gui.instance_sort" => {
+      match s.gui.instance_sort {
+        lithic_core::instance::InstanceSort::Recent => "recent",
+        lithic_core::instance::InstanceSort::Name => "name",
+        lithic_core::instance::InstanceSort::Created => "created",
+        lithic_core::instance::InstanceSort::PlayTime => "play-time",
+        lithic_core::instance::InstanceSort::Group => "group",
+      }
+      .into()
+    },
+    "gui.console_font_size" => s.gui.console_font_size.to_string(),
+    "gui.console_max_kib" => s.gui.console_max_kib.to_string(),
     _ => String::new(),
   }
 }
@@ -220,6 +253,11 @@ fn set(
     },
     "game.install_dir" => s.game.install_dir = dir(value),
     "game.download_dir" => s.game.download_dir = dir(value),
+    "game.log_history" => {
+      let n = number(value, d.game.log_history as u64, 0)?;
+      s.game.log_history =
+        usize::try_from(n).map_err(|_| "too large".to_string())?;
+    },
     "gui.theme_mode" => {
       let mode = text(value, &d.gui.theme_mode).to_ascii_lowercase();
       if !["system", "light", "dark", "preset"].contains(&mode.as_str()) {
@@ -229,6 +267,27 @@ fn set(
     },
     "gui.theme_preset" => s.gui.theme_preset = text(value, &d.gui.theme_preset),
     "gui.initial_page" => s.gui.initial_page = text(value, &d.gui.initial_page),
+    "gui.instance_sort" => {
+      s.gui.instance_sort = value
+        .map(|v| {
+          InstanceSortArg::from_str(v.trim(), true).map(InstanceSortArg::core)
+        })
+        .transpose()?
+        .unwrap_or(d.gui.instance_sort);
+    },
+    "gui.console_font_size" => {
+      let n = number(value, u64::from(d.gui.console_font_size), 8)?;
+      if n > 48 {
+        return Err("console font size must be between 8 and 48".into());
+      }
+      s.gui.console_font_size =
+        u16::try_from(n).map_err(|_| "too large".to_string())?;
+    },
+    "gui.console_max_kib" => {
+      let n = number(value, u64::from(d.gui.console_max_kib), 0)?;
+      s.gui.console_max_kib =
+        u32::try_from(n).map_err(|_| "too large".to_string())?;
+    },
     _ => return Err(format!("unknown setting `{key}`")),
   }
   Ok(())

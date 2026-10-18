@@ -320,6 +320,7 @@ pub enum Message {
   RefreshLog,
   LogAction(text_editor::Action),
   Follow(bool),
+  LogFont(u16),
 }
 
 pub fn load_mods(shared: &Shared, id: &str) -> Task<AppMessage> {
@@ -365,6 +366,8 @@ impl State {
     let mods = load_mods(shared, &self.id);
     if self.tab == Tab::Browse {
       Task::batch([mods, browse::enter(&self.browse, shared)])
+    } else if self.tab == Tab::Logs {
+      Task::batch([mods, self.refresh_logs(shared)])
     } else {
       mods
     }
@@ -387,6 +390,12 @@ impl State {
     let lithic = shared.lithic.clone();
     let id = self.id.clone();
     let wanted = self.logs.selected.clone();
+    let limit = shared.settings.gui.console_max_kib;
+    let max_bytes = if limit == 0 {
+      u64::MAX
+    } else {
+      u64::from(limit) * 1024
+    };
     Task::perform(
       blocking(move || {
         let instance = lithic.instance(&id)?;
@@ -395,7 +404,7 @@ impl State {
           .filter(|w| files.contains(w))
           .or_else(|| files.first().cloned());
         let text = match &selected {
-          Some(f) => read_tail(f, 512 * 1024)?,
+          Some(f) => read_tail(f, max_bytes)?,
           None => String::new(),
         };
         Ok((files, selected, text))
@@ -872,6 +881,13 @@ impl State {
         }
       },
       Message::Follow(on) => self.logs.follow = on,
+      Message::LogFont(size) => {
+        return Task::done(AppMessage::Settings(
+          super::settings::Message::Change(
+            super::settings::Change::ConsoleFont(size),
+          ),
+        ));
+      },
     }
     Task::none()
   }
@@ -946,7 +962,7 @@ impl State {
     let body: Element<Message> = match self.tab {
       Tab::Mods => self.mods_tab(instance, shared),
       Tab::Browse => self.browse.content(shared).map(Message::Browse),
-      Tab::Logs => self.logs_tab(),
+      Tab::Logs => self.logs_tab(shared),
       Tab::Settings => self.settings_tab(instance, shared),
     };
 
@@ -1264,7 +1280,7 @@ impl State {
     col.push(list).height(Fill).into()
   }
 
-  fn logs_tab(&self) -> Element<'_, Message> {
+  fn logs_tab(&self, shared: &Shared) -> Element<'_, Message> {
     let names: Vec<LogFile> =
       self.logs.files.iter().cloned().map(LogFile).collect();
     let selected = self.logs.selected.clone().map(LogFile);
@@ -1277,6 +1293,13 @@ impl State {
         t("common-refresh"),
         Some(Message::RefreshLog)
       ),
+      text(t("instance-log-font")).size(12),
+      widget::select(
+        super::settings::CONSOLE_FONT_SIZES,
+        Some(shared.settings.gui.console_font_size.clamp(8, 48)),
+        Message::LogFont
+      )
+      .width(76),
       space::horizontal(),
       toggler(self.logs.follow)
         .label(t("instance-follow-log"))
@@ -1297,7 +1320,9 @@ impl State {
         .style(style::editor)
         .on_action(Message::LogAction)
         .font(Font::MONOSPACE)
-        .size(12)
+        .size(f32::from(
+          shared.settings.gui.console_font_size.clamp(8, 48),
+        ))
         .height(Fill)
         .into()
     };
