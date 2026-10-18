@@ -159,7 +159,16 @@ pub async fn search(ctx: &Ctx, args: SearchArgs) -> Result {
   reason = "mod details and changelogs are CLI output"
 )]
 pub async fn info(ctx: &Ctx, args: InfoArgs) -> Result {
-  let details = ctx.lithic.moddb.mod_details(&args.id).await?;
+  let cached = ctx
+    .lithic
+    .mod_details(&args.id, freshness(args.refresh))
+    .await?;
+  if let Some(error) = &cached.refresh_error {
+    ctx.ui.warn(format!(
+      "showing cached mod details; refresh failed: {error}"
+    ));
+  }
+  let details = cached.details;
   let comments = if args.comments {
     ctx.lithic.moddb.comments(details.asset_id).await?
   } else {

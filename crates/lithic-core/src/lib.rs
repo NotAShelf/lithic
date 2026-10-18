@@ -100,6 +100,67 @@ impl Lithic {
     })
   }
 
+  /// Reads mod details for browsing, with a TTL and stale fallback when
+  /// offline. Install/update resolution deliberately uses the uncached
+  /// `ModDb` client.
+  ///
+  /// # Errors
+  /// Returns an error for invalid settings or when no usable response exists.
+  pub async fn mod_details(
+    &self,
+    id: &str,
+    freshness: Freshness,
+  ) -> Result<moddb::ModDetailsCache> {
+    let id = id.trim();
+    if id.is_empty() {
+      return Err(Error::invalid("empty mod id"));
+    }
+    let path = self
+      .paths
+      .cache
+      .join("mod-details")
+      .join(format!("{}.json", self.moddb.detail_cache_key(id)));
+    let max_age =
+      i64::from(self.settings()?.mods.index_max_age_hours) * 3_600_000;
+    let cached: Option<moddb::ModDetailsCache> =
+      fsutil::read_json(&path).ok().flatten();
+    let cached = match cached {
+      Some(entry)
+        if freshness == Freshness::Cached
+          && (0..max_age).contains(&(fsutil::now_ms() - entry.fetched_at)) =>
+      {
+        return Ok(entry);
+      },
+      cached => cached,
+    };
+    match self.moddb.mod_details(id).await {
+      Ok(details) => {
+        let entry = moddb::ModDetailsCache {
+          fetched_at: fsutil::now_ms(),
+          details,
+          refresh_error: None,
+        };
+        if let Err(error) = fsutil::write_json(&path, &entry) {
+          tracing::warn!("could not cache mod details: {error}");
+        }
+        Ok(entry)
+      },
+      Err(error @ Error::NotFound { .. }) => {
+        let _ = std::fs::remove_file(&path);
+        Err(error)
+      },
+      Err(error) => {
+        match cached {
+          Some(mut entry) => {
+            entry.refresh_error = Some(error.to_string());
+            Ok(entry)
+          },
+          None => Err(error),
+        }
+      },
+    }
+  }
+
   /// Returns the `ModDB` mod list, using stale cached data if a refresh fails.
   ///
   /// # Errors

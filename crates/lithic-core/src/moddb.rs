@@ -7,6 +7,7 @@
 
 use std::{path::Path, result, time::Duration};
 
+use md5::{Digest, Md5};
 use serde::{
   Deserialize,
   Serialize,
@@ -332,6 +333,14 @@ impl ModDb {
     }
   }
 
+  pub(crate) fn detail_cache_key(&self, id: &str) -> String {
+    let mut digest = Md5::new();
+    digest.update(self.base.as_bytes());
+    digest.update(b"\0");
+    digest.update(id.as_bytes());
+    crate::http::hex(&digest.finalize())
+  }
+
   /// # Errors
   /// Returns an error if the request fails or the response cannot be decoded.
   pub async fn mods(&self, query: &Query) -> Result<Vec<ModSummary>> {
@@ -470,6 +479,15 @@ fn decode_field<T: DeserializeOwned>(
   })?;
   serde_json::from_value(value)
     .map_err(|e| Error::parse(format!("ModDB `{field}`"), e))
+}
+
+/// Cached browsing metadata. Installation still resolves against live releases.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModDetailsCache {
+  pub fetched_at:    i64,
+  pub details:       ModDetails,
+  #[serde(skip)]
+  pub refresh_error: Option<String>,
 }
 
 /// The full mod list, cached on disk.

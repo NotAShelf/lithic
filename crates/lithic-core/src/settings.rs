@@ -37,7 +37,7 @@ impl Default for Settings {
 pub struct ModSettings {
   /// Offer `-dev`, `-pre` and `-rc` mod releases when a stable one exists.
   pub allow_prerelease:    bool,
-  /// How old the cached `ModDB` index may get before it is fetched again.
+  /// How old cached `ModDB` lists and browsing details may get before refresh.
   pub index_max_age_hours: u32,
   /// Parallel downloads and API requests.
   pub concurrency:         usize,

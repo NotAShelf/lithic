@@ -374,6 +374,9 @@ pub struct InfoArgs {
   /// Include the mod's discussion (JSON includes both mod and comments)
   #[arg(long)]
   pub comments:  bool,
+  /// Refresh cached mod details
+  #[arg(long)]
+  pub refresh:   bool,
 }
 
 #[derive(Debug, Subcommand)]

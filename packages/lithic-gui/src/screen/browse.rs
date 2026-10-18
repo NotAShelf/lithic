@@ -115,6 +115,8 @@ struct Details {
   changelog:        Option<(i64, iced::widget::markdown::Content)>,
   comments:         Option<Result<Discussion, String>>,
   comments_loading: bool,
+  fetched_at:       Option<i64>,
+  cache_error:      Option<String>,
 }
 
 #[derive(Debug)]
@@ -228,7 +230,8 @@ pub enum Message {
   ClearSelection,
   InstallSelected,
   OpenDetails(usize),
-  DetailsLoaded(i64, Result<Box<ModDetails>, String>),
+  DetailsLoaded(i64, Result<Box<moddb::ModDetailsCache>, String>),
+  RefreshDetails,
   MoreReleases,
   Changelog(i64),
   LoadComments,
@@ -428,6 +431,29 @@ impl State {
             .map_err(|e| e.to_string())
         }
       },
+    )
+  }
+
+  fn load_details(
+    &self,
+    shared: &Shared,
+    freshness: Freshness,
+  ) -> Task<AppMessage> {
+    let Some(d) = &self.details else {
+      return Task::none();
+    };
+    let id = d.summary.id;
+    let lithic = shared.lithic.clone();
+    let wrap = self.wrap;
+    Task::perform(
+      async move {
+        lithic
+          .mod_details(&id.to_string(), freshness)
+          .await
+          .map(Box::new)
+          .map_err(|e| e.to_string())
+      },
+      move |result| wrap(Message::DetailsLoaded(id, result)),
     )
   }
 
@@ -729,7 +755,6 @@ impl State {
         let Some(summary) = pool.get(index).cloned() else {
           return Task::none();
         };
-        let id = summary.id;
         self.details = Some(Details {
           summary,
           data: None,
@@ -738,28 +763,29 @@ impl State {
           changelog: None,
           comments: None,
           comments_loading: false,
+          fetched_at: None,
+          cache_error: None,
         });
-        let lithic = shared.lithic.clone();
-        return Task::perform(
-          async move {
-            lithic
-              .moddb
-              .mod_details(&id.to_string())
-              .await
-              .map(Box::new)
-              .map_err(|e| e.to_string())
-          },
-          move |r| wrap(Message::DetailsLoaded(id, r)),
-        );
+        return self.load_details(shared, Freshness::Cached);
+      },
+      Message::RefreshDetails => {
+        if let Some(d) = &mut self.details {
+          d.data = None;
+          d.cache_error = None;
+        }
+        return self.load_details(shared, Freshness::Refresh);
       },
       Message::DetailsLoaded(id, result) => {
         if let Some(d) = &mut self.details
           && d.summary.id == id
         {
-          if let Ok(details) = &result {
-            d.description = crate::rich::parse(&details.text);
-          }
-          d.data = Some(result.map(|b| *b));
+          d.data = Some(result.map(|entry| {
+            let entry = *entry;
+            d.description = crate::rich::parse(&entry.details.text);
+            d.fetched_at = Some(entry.fetched_at);
+            d.cache_error = entry.refresh_error;
+            entry.details
+          }));
           let mut tasks =
             vec![crate::rich::load_images(&d.description, shared, self.wrap)];
           if let Some(Ok(data)) = &d.data {
@@ -1265,9 +1291,23 @@ impl State {
           Message::Open(m.page_url())
         ),]
         .spacing(4),
+        text(
+          d.fetched_at
+            .map(|time| {
+              t1("browse-details-fetched", "time", super::format_time(time))
+            })
+            .unwrap_or_default()
+        )
+        .size(11)
+        .style(style::muted),
       ]
       .spacing(4)
       .width(Fill),
+      widget::icon_button(
+        Icon::Refresh,
+        t("common-refresh"),
+        d.data.as_ref().map(|_| Message::RefreshDetails)
+      ),
     ]
     .spacing(14)
     .align_y(Center);
@@ -1465,7 +1505,19 @@ impl State {
             space().into()
           };
 
+        let cache_warning: Element<Message> =
+          d.cache_error.as_ref().map_or_else(
+            || space().into(),
+            |error| {
+              widget::notice(
+                column![text(t("browse-details-stale")), text(error).size(12)]
+                  .spacing(4),
+                Tone::Warn,
+              )
+            },
+          );
         column![
+          cache_warning,
           widget::notice(
             verdict,
             if recommended.is_ok() {

@@ -282,6 +282,8 @@ browse-trailer = Trailer
 browse-comments = Load / refresh comments ({ $count })
 browse-no-comments = No comments yet.
 browse-comment-user = User #{ $id }
+browse-details-fetched = Details fetched { $time }
+browse-details-stale = Showing cached details because refresh failed.
 browse-would-install = Version { $version } fits this instance
 browse-releases = Releases
 browse-changelog = Changelog
@@ -383,8 +385,8 @@ settings-mods = Mods
 settings-prerelease = Offer pre-release mod versions
 settings-prerelease-hint = When off, versions like 2.0.0-dev.3 are used only if a mod has nothing else for your game version.
 settings-concurrency = Parallel downloads
-settings-index-age = Refresh the mod list after
-settings-index-age-hint = The ModDB mod list is kept on disk and fetched again once it is older than this. The refresh button in Browse always fetches it.
+settings-index-age = Refresh mod metadata after
+settings-index-age-hint = Mod lists and details are cached on disk until this age. Their refresh buttons always request fresh data.
 settings-index-age-hours = { $count ->
     [one] 1 hour
    *[other] { $count } hours
