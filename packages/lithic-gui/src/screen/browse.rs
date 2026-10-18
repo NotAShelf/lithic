@@ -99,9 +99,11 @@ pub enum Logo {
 
 #[derive(Debug)]
 struct Details {
-  summary:     ModSummary,
-  data:        Option<Result<ModDetails, String>>,
-  description: iced::widget::markdown::Content,
+  summary:        ModSummary,
+  data:           Option<Result<ModDetails, String>>,
+  description:    iced::widget::markdown::Content,
+  shown_releases: usize,
+  changelog:      Option<(i64, iced::widget::markdown::Content)>,
 }
 
 /// `None` fetches all mods; `Some` restricts releases to a major.minor game
@@ -185,6 +187,8 @@ pub enum Message {
   InstallSelected,
   OpenDetails(usize),
   DetailsLoaded(i64, Result<Box<ModDetails>, String>),
+  MoreReleases,
+  Changelog(i64),
   CloseDetails,
   Open(String),
 }
@@ -601,6 +605,8 @@ impl State {
           summary,
           data: None,
           description: iced::widget::markdown::Content::new(),
+          shown_releases: 12,
+          changelog: None,
         });
         let lithic = shared.lithic.clone();
         return Task::perform(
@@ -624,6 +630,31 @@ impl State {
           }
           d.data = Some(result.map(|b| *b));
           return crate::rich::load_images(&d.description, shared, self.wrap);
+        }
+      },
+      Message::MoreReleases => {
+        if let Some(d) = &mut self.details {
+          d.shown_releases = d.shown_releases.saturating_add(PAGE);
+        }
+      },
+      Message::Changelog(id) => {
+        if let Some(d) = &mut self.details {
+          if d
+            .changelog
+            .as_ref()
+            .is_some_and(|(selected, _)| *selected == id)
+          {
+            d.changelog = None;
+          } else if let Some(Ok(data)) = &d.data
+            && let Some(release) = data.releases.iter().find(|r| r.id == id)
+          {
+            let content = crate::rich::parse(
+              release.changelog.as_deref().unwrap_or_default(),
+            );
+            let images = crate::rich::load_images(&content, shared, self.wrap);
+            d.changelog = Some((id, content));
+            return images;
+          }
         }
       },
       Message::CloseDetails => self.details = None,
@@ -1077,36 +1108,65 @@ impl State {
           }
         }
 
-        let releases = column(details.releases.iter().take(12).map(|r| {
-          let v = r.version.clone().unwrap_or_default();
-          let fits = target
-            .game_version
-            .as_deref()
-            .map(|g| version::fit(&r.tags, g) >= version::Fit::SameMinor);
-          let tone = match fits {
-            Some(true) => Tone::Good,
-            Some(false) => Tone::Bad,
-            None => Tone::Neutral,
+        let releases =
+          column(details.releases.iter().take(d.shown_releases).map(|r| {
+            let v = r.version.clone().unwrap_or_default();
+            let fits = target
+              .game_version
+              .as_deref()
+              .map(|g| version::fit(&r.tags, g) >= version::Fit::SameMinor);
+            let tone = match fits {
+              Some(true) => Tone::Good,
+              Some(false) => Tone::Bad,
+              None => Tone::Neutral,
+            };
+            let heading = row![
+              text(v.clone()).width(140),
+              widget::badge(tag_range(&r.tags), tone),
+              text(r.created.clone().unwrap_or_default())
+                .size(12)
+                .style(style::muted)
+                .width(Fill),
+              widget::secondary(
+                t("browse-changelog"),
+                r.changelog
+                  .as_ref()
+                  .filter(|c| !c.is_empty())
+                  .map(|_| Message::Changelog(r.id))
+              ),
+              widget::icon_button(
+                Icon::Download,
+                t("browse-install-version"),
+                (!busy && self.target_id(shared).is_some() && !v.is_empty())
+                  .then(|| Message::Install(mod_id.clone(), Some(v.clone()))),
+              ),
+            ]
+            .spacing(8)
+            .align_y(Center);
+            let mut entry = column![heading].spacing(8);
+            if let Some((id, content)) = &d.changelog
+              && *id == r.id
+            {
+              entry =
+                entry.push(crate::rich::view(content, shared, Message::Open));
+            }
+            entry.into()
+          }))
+          .spacing(6);
+        let more: Element<Message> =
+          if d.shown_releases < details.releases.len() {
+            widget::secondary(
+              t1(
+                "browse-more",
+                "count",
+                details.releases.len() - d.shown_releases,
+              ),
+              Some(Message::MoreReleases),
+            )
+            .into()
+          } else {
+            space().into()
           };
-          row![
-            text(v.clone()).width(140),
-            widget::badge(tag_range(&r.tags), tone),
-            text(r.created.clone().unwrap_or_default())
-              .size(12)
-              .style(style::muted)
-              .width(Fill),
-            widget::icon_button(
-              Icon::Download,
-              t("browse-install-version"),
-              (!busy && self.target_id(shared).is_some() && !v.is_empty())
-                .then(|| Message::Install(mod_id.clone(), Some(v.clone()))),
-            ),
-          ]
-          .spacing(8)
-          .align_y(Center)
-          .into()
-        }))
-        .spacing(6);
 
         column![
           widget::notice(
@@ -1126,6 +1186,7 @@ impl State {
           .spacing(6)
           .align_y(Center),
           releases,
+          more,
         ]
         .spacing(12)
         .into()

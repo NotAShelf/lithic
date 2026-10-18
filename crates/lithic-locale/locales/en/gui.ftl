@@ -273,6 +273,7 @@ browse-wiki = Wiki
 browse-homepage = Homepage
 browse-would-install = Version { $version } fits this instance
 browse-releases = Releases
+browse-changelog = Changelog
 browse-install-version = Install this version
 browse-pin-hint = Installing a specific version pins the mod to it, so updates leave it alone until you unpin it.
 browse-no-game-versions = No game versions listed
