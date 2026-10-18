@@ -101,7 +101,7 @@ pub enum Logo {
 struct Details {
   summary:     ModSummary,
   data:        Option<Result<ModDetails, String>>,
-  description: String,
+  description: iced::widget::markdown::Content,
 }
 
 /// `None` fetches all mods; `Some` restricts releases to a major.minor game
@@ -163,6 +163,7 @@ impl Default for State {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+  Ignore,
   Target(TargetChoice),
   Query(String),
   Sort(SortChoice),
@@ -397,6 +398,7 @@ impl State {
   ) -> Task<AppMessage> {
     let wrap = self.wrap;
     match message {
+      Message::Ignore => {},
       Message::Target(choice) => {
         if self.locked {
           return Task::none();
@@ -598,7 +600,7 @@ impl State {
         self.details = Some(Details {
           summary,
           data: None,
-          description: String::new(),
+          description: iced::widget::markdown::Content::new(),
         });
         let lithic = shared.lithic.clone();
         return Task::perform(
@@ -618,9 +620,10 @@ impl State {
           && d.summary.id == id
         {
           if let Ok(details) = &result {
-            d.description = moddb::html_to_plain(&details.text);
+            d.description = crate::rich::parse(&details.text);
           }
           d.data = Some(result.map(|b| *b));
+          return crate::rich::load_images(&d.description, shared, self.wrap);
         }
       },
       Message::CloseDetails => self.details = None,
@@ -1115,7 +1118,7 @@ impl State {
             }
           ),
           links,
-          text(d.description.clone()).size(13),
+          crate::rich::view(&d.description, shared, Message::Open),
           row![
             text(t("browse-releases")).font(widget::bold()),
             widget::hint(t("browse-pin-hint")),

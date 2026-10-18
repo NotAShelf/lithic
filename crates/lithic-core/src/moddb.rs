@@ -7,7 +7,6 @@
 
 use std::{path::Path, result, time::Duration};
 
-use html2text::{config::with_decorator, render::TrivialDecorator};
 use serde::{
   Deserialize,
   Serialize,
@@ -549,17 +548,6 @@ pub fn rank(mods: &[ModSummary], query: &str, sort: Sort) -> Vec<usize> {
   hits.into_iter().map(|(_, i, _)| i).collect()
 }
 
-/// HTML without any markup, for interfaces that do their own wrapping and
-/// styling.
-#[must_use]
-pub fn html_to_plain(html: &str) -> String {
-  with_decorator(TrivialDecorator::new())
-    .string_from_read(html.as_bytes(), 10_000)
-    .unwrap_or_else(|_| html.to_string())
-    .trim()
-    .to_string()
-}
-
 /// HTML from the `ModDB` (descriptions, changelogs) as text for a terminal,
 /// with light Markdown-style markup.
 #[must_use]
@@ -769,19 +757,6 @@ mod tests {
       format!(
         "{API_BASE}/mods?text=carry+on&gameversions[]=-5&gameversions[]=-6"
       )
-    );
-  }
-
-  #[test]
-  fn plain_html_has_no_markup() {
-    let text = html_to_plain(
-      "<h2>Team</h2><p><strong>Bold</strong> and <a href=\"https://x\">link</a></p>",
-    );
-    assert!(text.contains("Team"));
-    assert!(text.contains("Bold and link"), "{text:?}");
-    assert!(
-      !text.contains('#') && !text.contains('*') && !text.contains('['),
-      "{text:?}"
     );
   }
 

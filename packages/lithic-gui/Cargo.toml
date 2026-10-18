@@ -11,6 +11,7 @@ repository.workspace   = true
 
 [dependencies]
 futures            = { workspace = true }
+htmd               = { workspace = true }
 iced               = { workspace = true }
 jiff               = { workspace = true }
 lithic-core        = { workspace = true }

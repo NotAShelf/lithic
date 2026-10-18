@@ -1,6 +1,7 @@
 mod app;
 mod i18n;
 mod notify;
+mod rich;
 mod screen;
 mod style;
 mod task;
