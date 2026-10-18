@@ -116,6 +116,18 @@ instances-data-folder = Game data folder
 instances-data-default = A new folder inside the instance
 instances-data-hint = Pick an existing folder, such as VintagestoryData, to keep using its worlds and settings. Lithic never deletes a folder you chose.
 instances-pick-data = Choose the game data folder
+instances-all-groups = All groups
+instances-ungrouped = Ungrouped
+instances-sort-recent = Last played
+instances-sort-name = Name
+instances-sort-created = Newest created
+instances-sort-play-time = Most played
+instances-sort-group = Group
+instances-preferences-failed = Could not save instance sorting
+instances-group-empty = No instances in this group
+instances-group-empty-hint = Choose another group or create an instance.
+instance-group = Group
+instance-notes = Notes
 
 ## One instance
 

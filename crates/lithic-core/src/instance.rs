@@ -13,6 +13,7 @@
 //! ```
 
 use std::{
+  cmp::Ordering,
   collections::BTreeMap,
   fs,
   io::ErrorKind,
@@ -30,6 +31,40 @@ use crate::{
 
 pub const INSTANCE_FILE: &str = "instance.toml";
 
+#[derive(
+  Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum InstanceSort {
+  #[default]
+  Recent,
+  Name,
+  Created,
+  PlayTime,
+  Group,
+}
+
+impl InstanceSort {
+  #[must_use]
+  pub fn compare(self, a: &Instance, b: &Instance) -> Ordering {
+    let folded = |a: &str, b: &str| {
+      a.chars()
+        .flat_map(char::to_lowercase)
+        .cmp(b.chars().flat_map(char::to_lowercase))
+    };
+    let primary = match self {
+      Self::Recent => b.stats.last_played_at.cmp(&a.stats.last_played_at),
+      Self::Name => Ordering::Equal,
+      Self::Created => b.stats.created_at.cmp(&a.stats.created_at),
+      Self::PlayTime => b.stats.play_time_ms.cmp(&a.stats.play_time_ms),
+      Self::Group => folded(&a.group, &b.group),
+    };
+    primary
+      .then_with(|| folded(&a.name, &b.name))
+      .then_with(|| a.id.cmp(&b.id))
+  }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Instance {
   /// Directory name under `instances/`. Not stored in the file.
@@ -40,6 +75,10 @@ pub struct Instance {
   pub dir: PathBuf,
 
   pub name:         String,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  pub group:        String,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  pub notes:        String,
   /// Game version this instance plays, such as `1.21.5`. Mods are chosen to
   /// match it and it selects the game build used for launching.
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -134,6 +173,8 @@ impl Instance {
 #[derive(Debug, Clone, Default)]
 pub struct NewInstance {
   pub name:         String,
+  pub group:        String,
+  pub notes:        String,
   /// Derived from the name when not given.
   pub id:           Option<String>,
   pub game_version: Option<String>,
@@ -173,12 +214,9 @@ impl Lithic {
         Err(e) => listing.broken.push((id, e)),
       }
     }
-    listing.instances.sort_by(|a, b| {
-      b.stats
-        .last_played_at
-        .cmp(&a.stats.last_played_at)
-        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
+    listing
+      .instances
+      .sort_unstable_by(|a, b| InstanceSort::Recent.compare(a, b));
     Ok(listing)
   }
 
@@ -280,6 +318,8 @@ impl Lithic {
       id,
       dir: dir.clone(),
       name,
+      group: new.group.trim().to_string(),
+      notes: new.notes,
       game_version: new.game_version.filter(|v| !v.trim().is_empty()),
       data_dir,
       mods_dir,
@@ -356,6 +396,8 @@ impl Lithic {
     let mut copy = self.create_instance(NewInstance {
       name: name.to_string(),
       game_version: source.game_version.clone(),
+      group: source.group.clone(),
+      notes: source.notes.clone(),
       ..NewInstance::default()
     })?;
 
@@ -519,6 +561,51 @@ mod tests {
   }
 
   #[test]
+  fn instance_ordering_uses_the_selected_statistic() {
+    let (_dir, lithic) = lithic();
+    let mut instances: Vec<Instance> = ["Zulu", "alpha", "Beta"]
+      .into_iter()
+      .map(|name| {
+        lithic
+          .create_instance(NewInstance {
+            name: name.into(),
+            ..Default::default()
+          })
+          .unwrap()
+      })
+      .collect();
+    for (instance, (group, created, played, recent)) in
+      instances.iter_mut().zip([
+        ("B", 30, 10, Some(5)),
+        ("A", 10, 30, None),
+        ("A", 20, 20, Some(10)),
+      ])
+    {
+      instance.group = group.into();
+      instance.stats.created_at = created;
+      instance.stats.play_time_ms = played;
+      instance.stats.last_played_at = recent;
+    }
+    for (sort, expected) in [
+      (InstanceSort::Recent, ["Beta", "Zulu", "alpha"]),
+      (InstanceSort::Name, ["alpha", "Beta", "Zulu"]),
+      (InstanceSort::Created, ["Zulu", "Beta", "alpha"]),
+      (InstanceSort::PlayTime, ["alpha", "Beta", "Zulu"]),
+      (InstanceSort::Group, ["alpha", "Beta", "Zulu"]),
+    ] {
+      instances.sort_unstable_by(|a, b| sort.compare(a, b));
+      assert_eq!(
+        instances
+          .iter()
+          .map(|i| i.name.as_str())
+          .collect::<Vec<_>>(),
+        expected,
+        "{sort:?}"
+      );
+    }
+  }
+
+  #[test]
   fn explicit_id_collision_is_an_error() {
     let (_d, l) = lithic();
     let new = || {
@@ -610,6 +697,8 @@ mod tests {
       .create_instance(NewInstance {
         name: "src".into(),
         game_version: Some("1.21.5".into()),
+        group: "  Survival  ".into(),
+        notes: "Server: example.org\nKeep mod configuration".into(),
         ..Default::default()
       })
       .unwrap();
@@ -625,6 +714,9 @@ mod tests {
     assert!(!without.data_dir().join("Saves").exists());
     assert!(!without.data_dir().join("Logs").exists());
     assert_eq!(without.game_version.as_deref(), Some("1.21.5"));
+    assert_eq!(without.group, "Survival");
+    assert_eq!(without.notes, src.notes);
+    assert_eq!(l.instance(&without.id).unwrap().notes, src.notes);
 
     let with = l.clone_instance(&src.id, "copy", true).unwrap();
     assert!(with.data_dir().join("Saves/w.vcdbs").is_file());

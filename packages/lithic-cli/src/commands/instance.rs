@@ -29,7 +29,9 @@ struct InstanceView<'a> {
 
 pub async fn run(ctx: &Ctx, cmd: InstanceCommand) -> Result {
   match cmd {
-    InstanceCommand::List => list(ctx),
+    InstanceCommand::List { sort, group } => {
+      list(ctx, sort.core(), group.as_deref())
+    },
     InstanceCommand::Show { id } => show(ctx, id.as_deref()),
     InstanceCommand::Create(args) => create(ctx, args).await,
     InstanceCommand::Adopt(args) => {
@@ -115,8 +117,15 @@ pub async fn run(ctx: &Ctx, cmd: InstanceCommand) -> Result {
   }
 }
 
-fn list(ctx: &Ctx) -> Result {
-  let listing = ctx.lithic.list_instances()?;
+fn list(
+  ctx: &Ctx,
+  sort: lithic_core::instance::InstanceSort,
+  group: Option<&str>,
+) -> Result {
+  let mut listing = ctx.lithic.list_instances()?;
+  listing
+    .instances
+    .sort_unstable_by(|a, b| sort.compare(a, b));
   let selected = ctx.lithic.settings()?.active_instance;
   for (id, error) in &listing.broken {
     ctx
@@ -127,6 +136,7 @@ fn list(ctx: &Ctx) -> Result {
   let views: Vec<InstanceView> = listing
     .instances
     .iter()
+    .filter(|i| group.is_none_or(|group| i.group == group.trim()))
     .map(|i| view(ctx, i, selected.as_deref()))
     .collect();
   if ctx.ui.json {
@@ -145,6 +155,7 @@ fn list(ctx: &Ctx) -> Result {
     "",
     "Id",
     "Name",
+    "Group",
     "Game",
     "Mods",
     "Last played",
@@ -156,6 +167,7 @@ fn list(ctx: &Ctx) -> Result {
       Cell::new(if v.selected { "*" } else { "" }),
       Cell::new(v.id),
       Cell::new(&i.name),
+      Cell::new(&i.group),
       Cell::new(i.game_version.as_deref().unwrap_or("-")),
       Cell::new(v.mods),
       Cell::new(
@@ -220,6 +232,8 @@ fn show(ctx: &Ctx, id: Option<&str>) -> Result {
   let mut rows: Vec<(&str, String)> = vec![
     ("Id", instance.id.clone()),
     ("Name", instance.name.clone()),
+    ("Group", instance.group.clone()),
+    ("Notes", instance.notes.clone()),
     ("Selected", if v.selected { "yes" } else { "no" }.into()),
     ("Game", game),
     ("Account", account),
@@ -261,6 +275,8 @@ async fn create(ctx: &Ctx, args: InstanceCreateArgs) -> Result {
   let instance = ctx.lithic.create_instance(NewInstance {
     name:         args.name,
     id:           args.id,
+    group:        args.group,
+    notes:        args.notes,
     game_version: game_version.clone(),
     data_dir:     args.data_dir,
     mods_dir:     args.mods_dir,
@@ -325,6 +341,12 @@ async fn edit(ctx: &Ctx, args: InstanceEditArgs) -> Result {
   ctx.lithic.update_instance(&instance.id, |i| {
     if let Some(name) = &args.name {
       i.name.clone_from(name);
+    }
+    if let Some(group) = &args.group {
+      i.group = group.trim().to_string();
+    }
+    if let Some(notes) = &args.notes {
+      i.notes.clone_from(notes);
     }
     if let Some(v) = &game {
       i.game_version = Some(v.clone());

@@ -116,11 +116,39 @@ pub enum Command {
   },
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum InstanceSortArg {
+  Recent,
+  Name,
+  Created,
+  PlayTime,
+  Group,
+}
+
+impl InstanceSortArg {
+  pub fn core(self) -> lithic_core::instance::InstanceSort {
+    use lithic_core::instance::InstanceSort;
+    match self {
+      Self::Recent => InstanceSort::Recent,
+      Self::Name => InstanceSort::Name,
+      Self::Created => InstanceSort::Created,
+      Self::PlayTime => InstanceSort::PlayTime,
+      Self::Group => InstanceSort::Group,
+    }
+  }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum InstanceCommand {
   /// List instances
   #[command(visible_alias = "ls")]
-  List,
+  List {
+    #[arg(long, value_enum, default_value_t = InstanceSortArg::Recent)]
+    sort:  InstanceSortArg,
+    /// Only this group; an empty value selects ungrouped instances
+    #[arg(long)]
+    group: Option<String>,
+  },
 
   /// Show one instance
   Show { id: Option<String> },
@@ -173,6 +201,10 @@ pub struct InstanceCreateArgs {
   /// Make the new instance the selected one
   #[arg(long)]
   pub select:   bool,
+  #[arg(long, default_value = "")]
+  pub group:    String,
+  #[arg(long, default_value = "")]
+  pub notes:    String,
 }
 
 #[derive(Debug, Args)]
@@ -191,6 +223,12 @@ pub struct InstanceEditArgs {
   pub id:          Option<String>,
   #[arg(long)]
   pub name:        Option<String>,
+  /// Group name; empty to clear
+  #[arg(long)]
+  pub group:       Option<String>,
+  /// Per-instance notes; empty to clear
+  #[arg(long)]
+  pub notes:       Option<String>,
   /// Game version, such as 1.21.5 or `latest`
   #[arg(long, value_name = "VERSION", conflicts_with = "no_game")]
   pub game:        Option<String>,

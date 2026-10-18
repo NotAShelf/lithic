@@ -460,6 +460,10 @@ impl App {
   /// Work to do when a page is shown.
   fn enter(&mut self, page: &Page) -> Task<Message> {
     match page {
+      Page::Instances => {
+        self.instances.sync(&self.shared);
+        Task::none()
+      },
       Page::Browse => browse::enter(&self.browse, &self.shared),
       Page::Instance(_) => {
         self
@@ -500,6 +504,7 @@ impl App {
         self.shared.installs = s.installs;
         self.shared.accounts = s.accounts;
         self.shared.sessions = s.sessions;
+        self.instances.sync(&self.shared);
         self.refresh_theme();
         let first_load = !self.shared.loaded;
         self.shared.loaded = true;

@@ -2,6 +2,8 @@ use std::{collections::BTreeSet, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::instance::InstanceSort;
+
 /// Contents of `settings.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -88,19 +90,21 @@ pub struct GameSettings {
 #[serde(default)]
 pub struct GuiSettings {
   /// `system`, `light`, `dark`, or `preset`.
-  pub theme_mode:   String,
-  pub theme_preset: String,
-  pub initial_page: String,
-  pub favorites:    BTreeSet<String>,
+  pub theme_mode:    String,
+  pub theme_preset:  String,
+  pub initial_page:  String,
+  pub favorites:     BTreeSet<String>,
+  pub instance_sort: InstanceSort,
 }
 
 impl Default for GuiSettings {
   fn default() -> Self {
     Self {
-      theme_mode:   "system".to_string(),
-      theme_preset: String::new(),
-      initial_page: "instances".to_string(),
-      favorites:    BTreeSet::new(),
+      theme_mode:    "system".to_string(),
+      theme_preset:  String::new(),
+      initial_page:  "instances".to_string(),
+      favorites:     BTreeSet::new(),
+      instance_sort: InstanceSort::default(),
     }
   }
 }

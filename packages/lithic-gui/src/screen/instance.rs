@@ -105,6 +105,8 @@ enum Confirm {
 #[derive(Debug, Default)]
 struct Form {
   name:     String,
+  group:    String,
+  notes:    text_editor::Content,
   game:     Option<GameChoice>,
   account:  Option<AccountChoice>,
   args:     String,
@@ -136,6 +138,8 @@ impl Form {
       .join("\n");
     Self {
       name: instance.name.clone(),
+      group: instance.group.clone(),
+      notes: text_editor::Content::with_text(&instance.notes),
       game,
       account: Some(account_choice(instance.account.as_deref(), shared)),
       args: shell_words::join(&instance.launch.args),
@@ -172,6 +176,8 @@ impl Form {
     }
     Ok(Parsed {
       name: self.name.trim().to_string(),
+      group: self.group.trim().to_string(),
+      notes: self.notes.text(),
       game: self.game.as_ref().map(|g| g.version.clone()),
       account: match &self.account {
         Some(AccountChoice::Account { uid, .. }) => Some(uid.clone()),
@@ -187,6 +193,8 @@ impl Form {
 
 struct Parsed {
   name:     String,
+  group:    String,
+  notes:    String,
   game:     Option<String>,
   account:  Option<String>,
   args:     Vec<String>,
@@ -277,6 +285,8 @@ pub enum Message {
   ExportTo(PathBuf),
 
   FormName(String),
+  FormGroup(String),
+  FormNotes(text_editor::Action),
   FormGame(GameChoice),
   FormAccount(AccountChoice),
   FormArgs(String),
@@ -717,6 +727,14 @@ impl State {
       },
 
       Message::FormName(v) => self.edit(|f| f.name = v),
+      Message::FormGroup(v) => self.edit(|f| f.group = v),
+      Message::FormNotes(action) => {
+        let edits = action.is_edit();
+        self.form.notes.perform(action);
+        if edits {
+          self.edit(|_| {});
+        }
+      },
       Message::FormGame(g) => self.edit(|f| f.game = Some(g)),
       Message::FormAccount(a) => self.edit(|f| f.account = Some(a)),
       Message::FormArgs(v) => self.edit(|f| f.args = v),
@@ -757,6 +775,8 @@ impl State {
           blocking(move || {
             lithic.update_instance(&id, |i| {
               i.name = parsed.name;
+              i.group = parsed.group;
+              i.notes = parsed.notes;
               i.game_version = parsed.game;
               i.account = parsed.account;
               i.launch.args = parsed.args;
@@ -1298,6 +1318,22 @@ impl State {
         widget::input("", &f.name)
           .on_input(Message::FormName)
           .padding(8),
+        None
+      ),
+      widget::field(
+        t("instance-group"),
+        widget::input("", &f.group)
+          .on_input(Message::FormGroup)
+          .padding(8),
+        None
+      ),
+      widget::field(
+        t("instance-notes"),
+        text_editor(&f.notes)
+          .on_action(Message::FormNotes)
+          .style(style::editor)
+          .height(120)
+          .size(14),
         None
       ),
       widget::field(

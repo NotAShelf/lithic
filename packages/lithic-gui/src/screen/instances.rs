@@ -1,4 +1,4 @@
-use std::{fmt, path::PathBuf};
+use std::{collections::BTreeSet, fmt, path::PathBuf};
 
 use iced::{
   Center,
@@ -10,7 +10,7 @@ use iced::{
 use lithic_core::{
   Instance,
   game::{launchable, needs_download},
-  instance::NewInstance,
+  instance::{InstanceSort, NewInstance},
   mods::InstallOptions,
   paths::stock_game_data_dirs,
 };
@@ -77,9 +77,48 @@ pub fn game_choices(shared: &Shared) -> Vec<GameChoice> {
   out
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SortChoice(InstanceSort);
+
+impl SortChoice {
+  const ALL: [Self; 5] = [
+    Self(InstanceSort::Recent),
+    Self(InstanceSort::Name),
+    Self(InstanceSort::Created),
+    Self(InstanceSort::PlayTime),
+    Self(InstanceSort::Group),
+  ];
+}
+
+impl fmt::Display for SortChoice {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str(&t(match self.0 {
+      InstanceSort::Recent => "instances-sort-recent",
+      InstanceSort::Name => "instances-sort-name",
+      InstanceSort::Created => "instances-sort-created",
+      InstanceSort::PlayTime => "instances-sort-play-time",
+      InstanceSort::Group => "instances-sort-group",
+    }))
+  }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GroupChoice(Option<String>);
+
+impl fmt::Display for GroupChoice {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self.0.as_deref() {
+      None => f.write_str(&t("instances-all-groups")),
+      Some("") => f.write_str(&t("instances-ungrouped")),
+      Some(group) => f.write_str(group),
+    }
+  }
+}
+
 #[derive(Debug, Default)]
 struct CreateForm {
   name:       String,
+  group:      String,
   game:       Option<GameChoice>,
   data_dir:   Option<PathBuf>,
   submitting: bool,
@@ -89,14 +128,22 @@ struct CreateForm {
 #[derive(Debug, Default)]
 pub struct State {
   create: Option<CreateForm>,
+  sort:   SortChoice,
+  group:  GroupChoice,
+  groups: Vec<GroupChoice>,
+  order:  Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
   OpenCreate,
+  Sort(SortChoice),
+  Group(GroupChoice),
+  PreferencesSaved(Result<(), String>),
   OpenAdopt(PathBuf),
   CloseCreate,
   Name(String),
+  CreateGroup(String),
   Game(GameChoice),
   PickDataDir,
   DataDir(Option<PathBuf>),
@@ -110,12 +157,52 @@ pub enum Message {
 }
 
 impl State {
+  pub fn sync(&mut self, shared: &Shared) {
+    self.sort = SortChoice(shared.settings.gui.instance_sort);
+    self.order = (0..shared.instances.len()).collect();
+    self.order.sort_unstable_by(|&a, &b| {
+      self
+        .sort
+        .0
+        .compare(&shared.instances[a], &shared.instances[b])
+    });
+    let groups: BTreeSet<String> =
+      shared.instances.iter().map(|i| i.group.clone()).collect();
+    self.groups = std::iter::once(GroupChoice::default())
+      .chain(groups.into_iter().map(|g| GroupChoice(Some(g))))
+      .collect();
+    if !self.groups.contains(&self.group) {
+      self.group = GroupChoice::default();
+    }
+  }
+
   pub fn update(
     &mut self,
     message: Message,
     shared: &mut Shared,
   ) -> Task<AppMessage> {
     match message {
+      Message::Group(group) => self.group = group,
+      Message::Sort(sort) => {
+        shared.settings.gui.instance_sort = sort.0;
+        self.sync(shared);
+        let lithic = shared.lithic.clone();
+        return Task::perform(
+          blocking(move || {
+            lithic.update_settings(|s| s.gui.instance_sort = sort.0)
+          }),
+          |result| AppMessage::Instances(Message::PreferencesSaved(result)),
+        );
+      },
+      Message::PreferencesSaved(Ok(())) => {},
+      Message::PreferencesSaved(Err(error)) => {
+        return Task::batch([
+          shared
+            .toasts
+            .error(t("instances-preferences-failed"), Some(error)),
+          Task::done(AppMessage::Reload),
+        ]);
+      },
       Message::OpenCreate => {
         let game = game_choices(shared).into_iter().next();
         self.create = Some(CreateForm {
@@ -135,6 +222,11 @@ impl State {
       Message::Name(v) => {
         if let Some(f) = &mut self.create {
           f.name = v;
+        }
+      },
+      Message::CreateGroup(group) => {
+        if let Some(f) = &mut self.create {
+          f.group = group;
         }
       },
       Message::Game(g) => {
@@ -164,6 +256,7 @@ impl State {
         let lithic = shared.lithic.clone();
         let new = NewInstance {
           name: form.name.trim().to_string(),
+          group: form.group.clone(),
           game_version: form.game.as_ref().map(|g| g.version.clone()),
           data_dir: form.data_dir.clone(),
           ..NewInstance::default()
@@ -256,6 +349,10 @@ impl State {
 
   pub fn view<'a>(&'a self, shared: &'a Shared) -> Element<'a, Message> {
     let actions = row![
+      widget::select(self.groups.as_slice(), Some(&self.group), Message::Group)
+        .width(160),
+      widget::select(SortChoice::ALL, Some(self.sort), Message::Sort)
+        .width(160),
       widget::secondary_icon(
         Icon::Import,
         t("instances-import"),
@@ -296,6 +393,12 @@ impl State {
       ));
     }
 
+    let mut visible = self
+      .order
+      .iter()
+      .filter_map(|&index| shared.instances.get(index))
+      .filter(|i| self.group.0.as_ref().is_none_or(|group| &i.group == group))
+      .peekable();
     let content: Element<Message> = if !shared.loaded {
       widget::loading(t("loading"))
     } else if shared.instances.is_empty() {
@@ -317,8 +420,14 @@ impl State {
         t("instances-empty-body"),
         Some(buttons.into()),
       )
+    } else if visible.peek().is_none() {
+      widget::empty(
+        t("instances-group-empty"),
+        t("instances-group-empty-hint"),
+        None,
+      )
     } else {
-      for instance in &shared.instances {
+      for instance in visible {
         list = list.push(instance_row(instance, shared));
       }
       scrollable(list).height(Fill).into()
@@ -369,6 +478,12 @@ fn instance_row<'a>(
     .align_y(Center);
   if selected {
     title = title.push(widget::badge(t("instances-selected"), Tone::Accent));
+  }
+  if !instance.group.is_empty() {
+    title = title.push(widget::badge(&instance.group, Tone::Neutral));
+  }
+  if !instance.notes.is_empty() {
+    title = title.push(widget::hint(instance.notes.clone()));
   }
   if running {
     title = title.push(widget::badge(t("instances-running"), Tone::Good));
@@ -488,6 +603,13 @@ fn create_dialog<'a>(
       widget::input(&t("instances-name-placeholder"), &form.name)
         .on_input(Message::Name)
         .on_submit(Message::Create)
+        .padding(8),
+      None
+    ),
+    widget::field(
+      t("instance-group"),
+      widget::input("", &form.group)
+        .on_input(Message::CreateGroup)
         .padding(8),
       None
     ),
