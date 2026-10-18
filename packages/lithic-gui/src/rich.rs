@@ -17,7 +17,7 @@ pub fn parse(html: &str) -> markdown::Content {
 }
 
 /// Only web URLs from untrusted mod content may be opened or fetched.
-fn web_url(url: &str) -> Option<String> {
+pub fn web_url(url: &str) -> Option<String> {
   if url.starts_with("https://") || url.starts_with("http://") {
     Some(url.to_string())
   } else if url.starts_with("//") {

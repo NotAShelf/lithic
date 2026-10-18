@@ -371,6 +371,9 @@ pub struct InfoArgs {
   /// Show the changelog of the newest releases
   #[arg(long)]
   pub changelog: bool,
+  /// Include the mod's discussion (JSON includes both mod and comments)
+  #[arg(long)]
+  pub comments:  bool,
 }
 
 #[derive(Debug, Subcommand)]

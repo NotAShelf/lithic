@@ -160,8 +160,17 @@ pub async fn search(ctx: &Ctx, args: SearchArgs) -> Result {
 )]
 pub async fn info(ctx: &Ctx, args: InfoArgs) -> Result {
   let details = ctx.lithic.moddb.mod_details(&args.id).await?;
+  let comments = if args.comments {
+    ctx.lithic.moddb.comments(details.asset_id).await?
+  } else {
+    Vec::new()
+  };
   if ctx.ui.json {
-    return Ui::print_json(&details);
+    return if args.comments {
+      Ui::print_json(&serde_json::json!({"mod": details, "comments": comments}))
+    } else {
+      Ui::print_json(&details)
+    };
   }
   let instance = ctx.instance(None).ok();
   let settings = ctx.lithic.settings()?;
@@ -178,6 +187,8 @@ pub async fn info(ctx: &Ctx, args: InfoArgs) -> Result {
   row("Page", details.page_url());
   row("Side", details.side.clone().unwrap_or_default());
   row("Tags", details.tags.join(", "));
+  row("Type", details.kind.clone());
+  row("Comments", details.comments.to_string());
   row(
     "Downloads",
     format!(
@@ -195,8 +206,14 @@ pub async fn info(ctx: &Ctx, args: InfoArgs) -> Result {
     ("Source", &details.source_url),
     ("Issues", &details.issues_url),
     ("Wiki", &details.wiki_url),
+    ("Trailer", &details.trailer_url),
   ] {
     row(label, url.clone().unwrap_or_default());
+  }
+  for shot in &details.screenshots {
+    if let Some(url) = &shot.url {
+      row("Screenshot", url.clone());
+    }
   }
   if let Some(instance) = &instance {
     let target = Target {
@@ -250,6 +267,28 @@ pub async fn info(ctx: &Ctx, args: InfoArgs) -> Result {
       };
       println!("\n{}", r.version.as_deref().unwrap_or("?"));
       println!("{}", moddb::html_to_text(changelog, 100));
+    }
+  }
+  if args.comments {
+    let authors: std::collections::HashMap<i64, String> = ctx
+      .lithic
+      .moddb
+      .authors()
+      .await
+      .unwrap_or_default()
+      .into_iter()
+      .map(|a| (a.id, a.name))
+      .collect();
+    for comment in comments {
+      let author = authors
+        .get(&comment.user_id)
+        .cloned()
+        .unwrap_or_else(|| format!("User #{}", comment.user_id));
+      println!(
+        "\n{author} — {}\n{}",
+        comment.created,
+        moddb::html_to_text(&comment.text, 100)
+      );
     }
   }
   Ok(())

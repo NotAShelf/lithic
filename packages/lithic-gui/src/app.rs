@@ -162,23 +162,24 @@ pub enum Outcome {
 
 /// State every screen can read and change.
 pub struct Shared {
-  pub lithic:     Lithic,
-  pub settings:   Settings,
-  pub instances:  Vec<Instance>,
-  pub broken:     Vec<(String, String)>,
-  pub mod_counts: HashMap<String, usize>,
-  pub installs:   Vec<Install>,
-  pub accounts:   Accounts,
+  pub lithic:      Lithic,
+  pub settings:    Settings,
+  pub instances:   Vec<Instance>,
+  pub broken:      Vec<(String, String)>,
+  pub mod_counts:  HashMap<String, usize>,
+  pub installs:    Vec<Install>,
+  pub accounts:    Accounts,
   /// Accounts with a stored session. Checked while loading, since asking
   /// the keyring can be slow.
-  pub sessions:   HashSet<String>,
-  pub manifest:   Option<Manifest>,
-  pub running:    HashMap<String, Session>,
-  pub launching:  HashSet<String>,
-  pub busy:       HashMap<String, Busy>,
-  pub toasts:     Notifications,
-  pub logos:      HashMap<String, browse::Logo>,
-  pub loaded:     bool,
+  pub sessions:    HashSet<String>,
+  pub manifest:    Option<Manifest>,
+  pub running:     HashMap<String, Session>,
+  pub launching:   HashSet<String>,
+  pub busy:        HashMap<String, Busy>,
+  pub toasts:      Notifications,
+  pub logos:       HashMap<String, browse::Logo>,
+  pub mod_authors: HashMap<i64, String>,
+  pub loaded:      bool,
 }
 
 impl Shared {
@@ -198,6 +199,7 @@ impl Shared {
       busy: HashMap::new(),
       toasts: Notifications::default(),
       logos: HashMap::new(),
+      mod_authors: HashMap::new(),
       loaded: false,
     }
   }

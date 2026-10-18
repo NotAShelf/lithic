@@ -214,6 +214,30 @@ pub struct Screenshot {
   pub filename:  Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Comment {
+  #[serde(rename = "commentid", default, deserialize_with = "int")]
+  pub id:            i64,
+  #[serde(rename = "assetid", default, deserialize_with = "int")]
+  pub asset_id:      i64,
+  #[serde(rename = "userid", default, deserialize_with = "int")]
+  pub user_id:       i64,
+  #[serde(default, deserialize_with = "text")]
+  pub text:          String,
+  #[serde(default, deserialize_with = "text")]
+  pub created:       String,
+  #[serde(rename = "lastmodified", default, deserialize_with = "text")]
+  pub last_modified: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Author {
+  #[serde(rename = "userid", default, deserialize_with = "int")]
+  pub id:   i64,
+  #[serde(default, deserialize_with = "text")]
+  pub name: String,
+}
+
 /// A game version as the `ModDB` tags it. `tag_id` is what the mod list filter
 /// expects.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,6 +409,32 @@ impl ModDb {
         })
         .collect(),
     )
+  }
+
+  /// Reads the discussion for one mod asset, newest edits first.
+  ///
+  /// # Errors
+  /// Returns an error for invalid IDs, failed requests, or invalid responses.
+  pub async fn comments(&self, asset_id: i64) -> Result<Vec<Comment>> {
+    if asset_id <= 0 {
+      return Err(Error::invalid("invalid mod asset id"));
+    }
+    let endpoint = format!("comments/{asset_id}");
+    let body = self
+      .get(&endpoint, &format!("{}/{endpoint}", self.base))
+      .await?;
+    decode_field(body, "comments")
+  }
+
+  /// Reads the public author directory, used to label discussion participants.
+  ///
+  /// # Errors
+  /// Returns an error if the request or response decoding fails.
+  pub async fn authors(&self) -> Result<Vec<Author>> {
+    let body = self
+      .get("authors", &format!("{}/authors", self.base))
+      .await?;
+    decode_field(body, "authors")
   }
 
   async fn get(&self, endpoint: &str, url: &str) -> Result<Value> {

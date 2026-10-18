@@ -108,11 +108,36 @@ impl fmt::Display for FilterChoice {
 
 #[derive(Debug)]
 struct Details {
-  summary:        ModSummary,
-  data:           Option<Result<ModDetails, String>>,
-  description:    iced::widget::markdown::Content,
-  shown_releases: usize,
-  changelog:      Option<(i64, iced::widget::markdown::Content)>,
+  summary:          ModSummary,
+  data:             Option<Result<ModDetails, String>>,
+  description:      iced::widget::markdown::Content,
+  shown_releases:   usize,
+  changelog:        Option<(i64, iced::widget::markdown::Content)>,
+  comments:         Option<Result<Discussion, String>>,
+  comments_loading: bool,
+}
+
+#[derive(Debug)]
+struct Discussion {
+  entries:  Vec<moddb::Comment>,
+  rendered: Vec<iced::widget::markdown::Content>,
+}
+
+impl Discussion {
+  fn more(
+    &mut self,
+    shared: &mut Shared,
+    wrap: fn(Message) -> AppMessage,
+  ) -> Task<AppMessage> {
+    let end = (self.rendered.len() + 20).min(self.entries.len());
+    let mut tasks = Vec::new();
+    for entry in &self.entries[self.rendered.len()..end] {
+      let content = crate::rich::parse(&entry.text);
+      tasks.push(crate::rich::load_images(&content, shared, wrap));
+      self.rendered.push(content);
+    }
+    Task::batch(tasks)
+  }
 }
 
 /// `None` fetches all mods; `Some` restricts releases to a major.minor game
@@ -206,6 +231,12 @@ pub enum Message {
   DetailsLoaded(i64, Result<Box<ModDetails>, String>),
   MoreReleases,
   Changelog(i64),
+  LoadComments,
+  CommentsLoaded(
+    i64,
+    Result<(Vec<moddb::Comment>, Vec<moddb::Author>), String>,
+  ),
+  MoreComments,
   CloseDetails,
   Open(String),
 }
@@ -705,6 +736,8 @@ impl State {
           description: iced::widget::markdown::Content::new(),
           shown_releases: 12,
           changelog: None,
+          comments: None,
+          comments_loading: false,
         });
         let lithic = shared.lithic.clone();
         return Task::perform(
@@ -727,7 +760,79 @@ impl State {
             d.description = crate::rich::parse(&details.text);
           }
           d.data = Some(result.map(|b| *b));
-          return crate::rich::load_images(&d.description, shared, self.wrap);
+          let mut tasks =
+            vec![crate::rich::load_images(&d.description, shared, self.wrap)];
+          if let Some(Ok(data)) = &d.data {
+            for shot in &data.screenshots {
+              if let Some(url) = shot.thumbnail.as_ref().or(shot.url.as_ref())
+                && !shared.logos.contains_key(url)
+              {
+                shared.logos.insert(url.clone(), Logo::Loading);
+                tasks.push(logo_task(
+                  shared.lithic.http.clone(),
+                  url.clone(),
+                  self.wrap,
+                ));
+              }
+            }
+          }
+          return Task::batch(tasks);
+        }
+      },
+      Message::LoadComments => {
+        if let Some(d) = &mut self.details
+          && let Some(Ok(data)) = &d.data
+        {
+          if d.comments_loading {
+            return Task::none();
+          }
+          d.comments_loading = true;
+          let id = data.id;
+          let asset = data.asset_id;
+          let directory = shared.mod_authors.is_empty();
+          let db = shared.lithic.moddb.clone();
+          return Task::perform(
+            async move {
+              let entries =
+                db.comments(asset).await.map_err(|e| e.to_string())?;
+              let authors = if directory {
+                db.authors().await.unwrap_or_default()
+              } else {
+                Vec::new()
+              };
+              Ok((entries, authors))
+            },
+            move |result| wrap(Message::CommentsLoaded(id, result)),
+          );
+        }
+      },
+      Message::CommentsLoaded(id, result) => {
+        if let Some(d) = &mut self.details
+          && d.summary.id == id
+        {
+          d.comments_loading = false;
+          match result {
+            Ok((entries, authors)) => {
+              shared
+                .mod_authors
+                .extend(authors.into_iter().map(|a| (a.id, a.name)));
+              let mut discussion = Discussion {
+                entries,
+                rendered: Vec::new(),
+              };
+              let task = discussion.more(shared, wrap);
+              d.comments = Some(Ok(discussion));
+              return task;
+            },
+            Err(e) => d.comments = Some(Err(e)),
+          }
+        }
+      },
+      Message::MoreComments => {
+        if let Some(d) = &mut self.details
+          && let Some(Ok(discussion)) = &mut d.comments
+        {
+          return discussion.more(shared, wrap);
         }
       },
       Message::MoreReleases => {
@@ -756,7 +861,11 @@ impl State {
         }
       },
       Message::CloseDetails => self.details = None,
-      Message::Open(url) => return Task::done(AppMessage::Open(url)),
+      Message::Open(url) => {
+        if let Some(url) = crate::rich::web_url(&url) {
+          return Task::done(AppMessage::Open(url));
+        }
+      },
     }
     Task::none()
   }
@@ -1229,10 +1338,71 @@ impl State {
           (t("browse-issues"), &details.issues_url),
           (t("browse-wiki"), &details.wiki_url),
           (t("browse-homepage"), &details.homepage_url),
+          (t("browse-trailer"), &details.trailer_url),
         ] {
           if let Some(url) = url {
             links = links.push(widget::link(label, Message::Open(url.clone())));
           }
+        }
+        let gallery = row(details.screenshots.iter().filter_map(|shot| {
+          let url = shot.url.as_ref()?;
+          let thumbnail = shot.thumbnail.as_ref().or(shot.url.as_ref());
+          Some(
+            button(Self::logo(shared, thumbnail, 96.0))
+              .on_press(Message::Open(url.clone()))
+              .style(button::text)
+              .into(),
+          )
+        }))
+        .spacing(8);
+        let mut discussion = column![widget::secondary(
+          t1("browse-comments", "count", details.comments),
+          (!d.comments_loading).then_some(Message::LoadComments),
+        )]
+        .spacing(10);
+        if d.comments_loading {
+          discussion = discussion.push(widget::loading(t("loading")));
+        }
+        match &d.comments {
+          Some(Err(error)) => {
+            discussion = discussion.push(widget::notice(text(error), Tone::Bad))
+          },
+          Some(Ok(data)) => {
+            if data.entries.is_empty() {
+              discussion = discussion.push(text(t("browse-no-comments")));
+            }
+            for (entry, content) in data.entries.iter().zip(&data.rendered) {
+              let author = shared
+                .mod_authors
+                .get(&entry.user_id)
+                .cloned()
+                .unwrap_or_else(|| {
+                  t1("browse-comment-user", "id", entry.user_id)
+                });
+              discussion = discussion.push(widget::card(
+                column![
+                  row![
+                    text(author).font(widget::bold()),
+                    space::horizontal(),
+                    text(&entry.created).size(12).style(style::muted)
+                  ],
+                  crate::rich::view(content, shared, Message::Open),
+                ]
+                .spacing(8),
+              ));
+            }
+            if data.rendered.len() < data.entries.len() {
+              discussion = discussion.push(widget::secondary(
+                t1(
+                  "browse-more",
+                  "count",
+                  data.entries.len() - data.rendered.len(),
+                ),
+                Some(Message::MoreComments),
+              ));
+            }
+          },
+          None => {},
         }
 
         let releases =
@@ -1305,6 +1475,10 @@ impl State {
             }
           ),
           links,
+          scrollable(gallery).direction(scrollable::Direction::Horizontal(
+            scrollable::Scrollbar::default()
+          )),
+          discussion,
           crate::rich::view(&d.description, shared, Message::Open),
           row![
             text(t("browse-releases")).font(widget::bold()),
@@ -1427,6 +1601,57 @@ mod tests {
       &mut shared,
     );
     assert!(state.results.is_empty());
+  }
+
+  #[test]
+  fn comments_are_scoped_to_the_open_mod_and_all_pages_are_reachable() {
+    let (_dir, mut shared) = shared();
+    let mut state = State::default();
+    let _ = state.update(
+      Message::PoolLoaded(0, None, Ok(vec![summary(1, "One", "one", 1)])),
+      &mut shared,
+    );
+    let _ = state.update(Message::OpenDetails(0), &mut shared);
+    let _ = state.update(
+      Message::CommentsLoaded(2, Ok((vec![moddb::Comment::default()], vec![]))),
+      &mut shared,
+    );
+    assert!(state.details.as_ref().unwrap().comments.is_none());
+    let comments = (0..21)
+      .map(|id| {
+        moddb::Comment {
+          id,
+          text: format!("<p>Comment {id}</p>"),
+          ..Default::default()
+        }
+      })
+      .collect();
+    let _ = state.update(
+      Message::CommentsLoaded(1, Ok((comments, vec![]))),
+      &mut shared,
+    );
+    let discussion = state
+      .details
+      .as_ref()
+      .unwrap()
+      .comments
+      .as_ref()
+      .unwrap()
+      .as_ref()
+      .unwrap();
+    assert_eq!(discussion.rendered.len(), 20);
+    let _ = state.update(Message::MoreComments, &mut shared);
+    let discussion = state
+      .details
+      .as_ref()
+      .unwrap()
+      .comments
+      .as_ref()
+      .unwrap()
+      .as_ref()
+      .unwrap();
+    assert_eq!(discussion.entries.last().unwrap().id, 20);
+    assert_eq!(discussion.rendered.len(), discussion.entries.len());
   }
 
   #[test]
