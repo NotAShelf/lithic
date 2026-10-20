@@ -87,6 +87,8 @@ pub struct GameSettings {
   /// Launch logs kept per instance, including the current launch; zero keeps
   /// all.
   pub log_history:  usize,
+  /// Give the GL driver a shader cache under lithic's cache directory.
+  pub shader_cache: bool,
 }
 
 impl Default for GameSettings {
@@ -95,6 +97,7 @@ impl Default for GameSettings {
       install_dir:  None,
       download_dir: None,
       log_history:  10,
+      shader_cache: true,
     }
   }
 }

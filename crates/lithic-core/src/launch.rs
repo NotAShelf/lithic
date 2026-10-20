@@ -2,6 +2,7 @@
 
 use std::{
   cmp::Reverse,
+  env::var_os,
   fs,
   io::{ErrorKind, Read, Seek, SeekFrom, Write},
   path::{Path, PathBuf},
@@ -20,6 +21,35 @@ use crate::{
   game,
   instance::Instance,
 };
+
+/// Whether the platform's GL drivers honour the shader cache variables. Mesa
+/// and NVIDIA do; macOS and Windows drivers ignore them.
+pub const SHADER_CACHE_SUPPORTED: bool =
+  cfg!(all(unix, not(target_os = "macos")));
+
+/// Variables that name the cache directory, which is created before launch.
+const SHADER_CACHE_DIR_VARS: [&str; 2] =
+  ["MESA_SHADER_CACHE_DIR", "__GL_SHADER_DISK_CACHE_PATH"];
+
+/// Environment pointing the Mesa and NVIDIA disk shader caches at `dir`, so
+/// other GL programs can't evict the game's shaders. Every instance shares
+/// `dir`, which is fine because both drivers key entries by shader source.
+/// Variables already set in lithic's environment are skipped.
+fn shader_cache_env(
+  dir: &Path,
+  is_set: impl Fn(&str) -> bool,
+) -> Vec<(String, String)> {
+  let dir = dir.to_string_lossy().into_owned();
+  [
+    (SHADER_CACHE_DIR_VARS[0], dir.clone()),
+    (SHADER_CACHE_DIR_VARS[1], dir),
+    ("__GL_SHADER_DISK_CACHE", "1".to_string()),
+  ]
+  .into_iter()
+  .filter(|(key, _)| !is_set(key))
+  .map(|(key, value)| (key.to_string(), value))
+  .collect()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchSpec {
@@ -221,6 +251,11 @@ impl Lithic {
         fonts.to_string_lossy().into_owned(),
       ));
     }
+    if SHADER_CACHE_SUPPORTED && self.settings()?.game.shader_cache {
+      env.extend(shader_cache_env(&self.paths.shader_cache_dir(), |key| {
+        var_os(key).is_some()
+      }));
+    }
     env.extend(
       instance
         .launch
@@ -235,6 +270,20 @@ impl Lithic {
       cwd: install.path,
       env,
     })
+  }
+
+  /// Size of the shader cache in bytes.
+  #[must_use]
+  pub fn shader_cache_size(&self) -> u64 {
+    fsutil::dir_size(&self.paths.shader_cache_dir())
+  }
+
+  /// Deletes the shader cache. The driver fills it again on the next launch.
+  ///
+  /// # Errors
+  /// Returns an I/O error if the cache cannot be removed.
+  pub fn clear_shader_cache(&self) -> Result<()> {
+    fsutil::remove_path(&self.paths.shader_cache_dir())
   }
 
   /// Verifies the instance's game session before starting the game. Returns
@@ -274,6 +323,13 @@ impl Lithic {
     impl Future<Output = Result<Exit>> + Send + 'static + use<>,
   )> {
     fs::create_dir_all(instance.mods_dir()).at(instance.mods_dir())?;
+    for (key, dir) in &spec.env {
+      if SHADER_CACHE_DIR_VARS.contains(&key.as_str())
+        && let Err(e) = fs::create_dir_all(dir)
+      {
+        tracing::warn!("cannot create shader cache {dir}: {e}");
+      }
+    }
     let data_dir = instance.data_dir();
     // Record the cleanup and arm the guard before any secret is written, so
     // a failure at any later point cannot leave a session lithic does not
@@ -552,6 +608,47 @@ mod tests {
     assert!(spec.env.iter().any(|(k, _)| k == "FONTCONFIG_FILE"));
     assert!(spec.env.contains(&("A".to_string(), "1".to_string())));
     assert!(spec.command_line().contains("'my server:42000'"));
+  }
+
+  #[test]
+  fn shader_cache_env_keeps_variables_already_set() {
+    let dir = Path::new("/c/shaders");
+    let all = shader_cache_env(dir, |_| false);
+    assert_eq!(all.len(), 3);
+    assert!(all.contains(&(
+      "__GL_SHADER_DISK_CACHE_PATH".to_string(),
+      "/c/shaders".to_string()
+    )));
+    let some = shader_cache_env(dir, |key| key == "MESA_SHADER_CACHE_DIR");
+    assert!(!some.iter().any(|(k, _)| k == "MESA_SHADER_CACHE_DIR"));
+    assert_eq!(some.len(), 2);
+  }
+
+  #[test]
+  fn shader_cache_follows_setting_and_instance_env_wins() {
+    let (_d, l, i) = setup();
+    l.update_instance(&i.id, |x| {
+      x.launch
+        .env
+        .insert("__GL_SHADER_DISK_CACHE".into(), "0".into());
+      Ok(())
+    })
+    .unwrap();
+    let i = l.instance(&i.id).unwrap();
+    let keys = |spec: &LaunchSpec| -> Vec<String> {
+      spec
+        .env
+        .iter()
+        .filter(|(k, _)| k == "__GL_SHADER_DISK_CACHE")
+        .map(|(_, v)| v.clone())
+        .collect()
+    };
+    let spec = l.launch_spec(&i).unwrap();
+    if SHADER_CACHE_SUPPORTED && var_os("__GL_SHADER_DISK_CACHE").is_none() {
+      assert_eq!(keys(&spec), ["1", "0"], "the instance value comes last");
+    }
+    l.update_settings(|s| s.game.shader_cache = false).unwrap();
+    assert_eq!(keys(&l.launch_spec(&i).unwrap()), ["0"]);
   }
 
   #[test]

@@ -127,6 +127,12 @@ impl Paths {
   pub fn game_manifest_file(&self) -> PathBuf {
     self.cache.join("game-manifest.json")
   }
+
+  /// Compiled shaders the GL driver keeps between game launches.
+  #[must_use]
+  pub fn shader_cache_dir(&self) -> PathBuf {
+    self.cache.join("shaders")
+  }
 }
 
 /// Expands a leading `~` to the home directory.

@@ -249,6 +249,21 @@ pub fn copy_dir(
   walk(from, from, to, skip)
 }
 
+/// Size in bytes of `path`, counting everything below it if it is a directory.
+/// Entries that cannot be read count as zero.
+#[must_use]
+pub fn dir_size(path: &Path) -> u64 {
+  let Ok(meta) = fs::symlink_metadata(path) else {
+    return 0;
+  };
+  if !meta.is_dir() {
+    return meta.len();
+  }
+  fs::read_dir(path).map_or(0, |entries| {
+    entries.flatten().map(|e| dir_size(&e.path())).sum()
+  })
+}
+
 /// Removes a file, directory tree, or symlink. Missing paths are fine.
 ///
 /// # Errors
