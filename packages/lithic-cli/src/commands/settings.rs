@@ -41,6 +41,10 @@ const KEYS: &[(&str, &str)] = &[
     "where `lithic game download` saves files",
   ),
   ("game.log_history", "launch logs per instance; 0 keeps all"),
+  (
+    "game.shader_cache",
+    "give the game its own GL shader cache on Linux and BSD (true/false)",
+  ),
   ("gui.theme_mode", "system, light, dark or preset"),
   ("gui.theme_preset", "theme used when theme_mode is preset"),
   ("gui.initial_page", "page the GUI opens on"),
@@ -136,6 +140,7 @@ pub fn run(ctx: &Ctx, cmd: SettingsCommand) -> Result {
             .map_or_else(|| p.backups_dir(), expand_home),
         ),
         ("Cache", p.cache.clone()),
+        ("Shader cache", p.shader_cache_dir()),
       ];
       if ctx.ui.json {
         let map: BTreeMap<&str, &PathBuf> =
@@ -181,6 +186,7 @@ fn get(s: &Settings, key: &str) -> String {
     "game.install_dir" => path(&s.game.install_dir),
     "game.download_dir" => path(&s.game.download_dir),
     "game.log_history" => s.game.log_history.to_string(),
+    "game.shader_cache" => s.game.shader_cache.to_string(),
     "gui.theme_mode" => s.gui.theme_mode.clone(),
     "gui.theme_preset" => s.gui.theme_preset.clone(),
     "gui.initial_page" => s.gui.initial_page.clone(),
@@ -257,6 +263,9 @@ fn set(
       let n = number(value, d.game.log_history as u64, 0)?;
       s.game.log_history =
         usize::try_from(n).map_err(|_| "too large".to_string())?;
+    },
+    "game.shader_cache" => {
+      s.game.shader_cache = flag(value, d.game.shader_cache)?;
     },
     "gui.theme_mode" => {
       let mode = text(value, &d.gui.theme_mode).to_ascii_lowercase();
