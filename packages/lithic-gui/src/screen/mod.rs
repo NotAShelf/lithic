@@ -42,6 +42,25 @@ pub fn format_count(n: i64) -> String {
   }
 }
 
+#[expect(
+  clippy::cast_precision_loss,
+  reason = "sizes are shown to one decimal place"
+)]
+pub fn format_size(bytes: u64) -> String {
+  let mut value = bytes as f64;
+  for unit in ["B", "KiB", "MiB", "GiB"] {
+    if value < 1024.0 {
+      return if unit == "B" {
+        format!("{bytes} B")
+      } else {
+        format!("{value:.1} {unit}")
+      };
+    }
+    value /= 1024.0;
+  }
+  format!("{value:.1} TiB")
+}
+
 pub fn describe_problem(p: &Problem) -> String {
   match p {
     Problem::MissingDependency {
@@ -128,5 +147,7 @@ mod tests {
   fn formatting() {
     assert_eq!(format_duration(125 * 60_000), "2h 05m");
     assert_eq!(format_count(8706), "8.7k");
+    assert_eq!(format_size(512), "512 B");
+    assert_eq!(format_size(228_495_360), "217.9 MiB");
   }
 }

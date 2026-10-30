@@ -22,10 +22,15 @@ use iced::{
     toggler,
   },
 };
-use lithic_core::{Settings, settings::GuiSettings};
+use lithic_core::{
+  Settings,
+  launch::SHADER_CACHE_SUPPORTED,
+  settings::GuiSettings,
+};
 use lithic_icons::{self as icon, Icon};
 use native_theme_iced::{Theme as NativeTheme, from_preset};
 
+use super::format_size;
 use crate::{
   app::{Message as AppMessage, Page, Shared},
   i18n::{t, t1},
@@ -266,6 +271,7 @@ pub enum Change {
   ConsoleFont(u16),
   ConsoleBuffer(u32),
   LogHistory(usize),
+  ShaderCache(bool),
 }
 
 impl Change {
@@ -284,6 +290,7 @@ impl Change {
       Self::ConsoleFont(size) => s.gui.console_font_size = (*size).clamp(8, 48),
       Self::ConsoleBuffer(kib) => s.gui.console_max_kib = *kib,
       Self::LogHistory(count) => s.game.log_history = *count,
+      Self::ShaderCache(on) => s.game.shader_cache = *on,
     }
   }
 }
@@ -296,6 +303,8 @@ pub enum Message {
   PickGameDir,
   Saved(Result<Box<Settings>, String>),
   Open(PathBuf),
+  ClearShaderCache,
+  ShaderCacheCleared(Result<u64, String>),
 }
 
 #[derive(Debug, Default)]
@@ -351,6 +360,28 @@ impl State {
       },
       Message::Open(path) => {
         Task::done(AppMessage::Open(path.display().to_string()))
+      },
+      Message::ClearShaderCache => {
+        let lithic = shared.lithic.clone();
+        Task::perform(
+          blocking(move || {
+            let size = lithic.shader_cache_size();
+            lithic.clear_shader_cache().map(|()| size)
+          }),
+          |r| AppMessage::Settings(Message::ShaderCacheCleared(r)),
+        )
+      },
+      Message::ShaderCacheCleared(Ok(size)) => {
+        shared.toasts.success(t1(
+          "settings-shader-cache-cleared",
+          "size",
+          format_size(size),
+        ))
+      },
+      Message::ShaderCacheCleared(Err(e)) => {
+        shared
+          .toasts
+          .error(t("settings-shader-cache-clear-failed"), Some(e))
       },
     }
   }
@@ -478,6 +509,14 @@ fn general(shared: &Shared) -> Vec<Element<'_, Message>> {
     )
     .width(CONTROL_WIDTH),
   ));
+  if SHADER_CACHE_SUPPORTED {
+    rows.push(widget::setting_row(
+      t("settings-shader-cache"),
+      Some(t("settings-shader-cache-hint")),
+      toggler(s.game.shader_cache)
+        .on_toggle(|on| Message::Change(Change::ShaderCache(on))),
+    ));
+  }
   rows
 }
 
@@ -553,7 +592,7 @@ fn storage(shared: &Shared) -> Vec<Element<'_, Message>> {
     .install_dir
     .clone()
     .unwrap_or_else(|| paths.game_dir());
-  vec![
+  let mut rows = vec![
     folder_row(
       t("settings-game-dir"),
       Some(t("settings-game-dir-hint")),
@@ -567,7 +606,29 @@ fn storage(shared: &Shared) -> Vec<Element<'_, Message>> {
     path_row(t("settings-path-config"), paths.config.clone()),
     path_row(t("settings-path-data"), paths.data.clone()),
     path_row(t("settings-path-cache"), paths.cache.clone()),
-  ]
+  ];
+  if SHADER_CACHE_SUPPORTED {
+    let dir = paths.shader_cache_dir();
+    rows.push(widget::setting_row(
+      t("settings-shader-cache-dir"),
+      Some(t("settings-shader-cache-dir-hint")),
+      row![
+        path_text(&dir),
+        widget::icon_button(
+          Icon::Folder,
+          t("common-open-folder"),
+          Some(Message::Open(dir))
+        ),
+        widget::secondary(
+          t("settings-shader-cache-clear"),
+          Some(Message::ClearShaderCache)
+        ),
+      ]
+      .spacing(8)
+      .align_y(Center),
+    ));
+  }
+  rows
 }
 
 fn path_text<'a>(path: &Path) -> Element<'a, Message> {
