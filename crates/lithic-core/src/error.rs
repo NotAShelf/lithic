@@ -16,6 +16,7 @@ pub enum Kind {
   Mod,
   Release,
   Account,
+  World,
 }
 
 impl fmt::Display for Kind {
@@ -26,6 +27,7 @@ impl fmt::Display for Kind {
       Self::Mod => "mod",
       Self::Release => "release",
       Self::Account => "account",
+      Self::World => "world",
     })
   }
 }

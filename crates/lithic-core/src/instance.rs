@@ -163,6 +163,12 @@ impl Instance {
     self.data_dir().join("Logs")
   }
 
+  /// Where the game keeps singleplayer worlds.
+  #[must_use]
+  pub fn saves_dir(&self) -> PathBuf {
+    self.data_dir().join("Saves")
+  }
+
   #[must_use]
   pub const fn has_external_data(&self) -> bool {
     self.data_dir.is_some()

@@ -16,6 +16,7 @@ pub mod paths;
 pub mod progress;
 pub mod settings;
 pub mod version;
+pub mod world;
 
 use std::{
   fs,
