@@ -6,6 +6,7 @@ use iced::{
   Fill,
   Font,
   Task,
+  clipboard,
   widget::{
     button,
     checkbox,
@@ -26,12 +27,13 @@ use lithic_core::{
   Instance,
   Lithic,
   Result as CoreResult,
-  fsutil::slugify,
+  fsutil::{file_name_string, slugify},
   game::{launchable, needs_download},
   instance::CloneOptions,
   launch::read_tail,
   mods::{self, InstallOptions, InstalledMod, ModRef, Problem, Update},
   pack::ExportOptions,
+  world::World,
 };
 use lithic_icons::Icon;
 
@@ -39,6 +41,7 @@ use super::{
   browse,
   describe_problem,
   format_duration,
+  format_size,
   format_time,
   installable_fix,
   instances::{GameChoice, game_choices},
@@ -47,7 +50,7 @@ use crate::{
   app::{Message as AppMessage, OpKind, Outcome, Page, Shared, Summary},
   i18n::{t, t1, t2},
   style::{self, Kind, Tone},
-  task::{blocking, pick_folder, save_pack},
+  task::{blocking, pick_folder, pick_save, save_pack},
   widget,
 };
 
@@ -55,6 +58,7 @@ use crate::{
 pub enum Tab {
   Mods,
   Browse,
+  Worlds,
   Logs,
   Settings,
 }
@@ -65,6 +69,7 @@ pub enum Folder {
   Data,
   Mods,
   Logs,
+  Saves,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +105,10 @@ enum Confirm {
   Export {
     config:     bool,
     bundle_all: bool,
+  },
+  DeleteWorld {
+    file_name: String,
+    name:      String,
   },
 }
 
@@ -256,6 +265,7 @@ pub struct State {
   confirm:  Option<Confirm>,
   form:     Form,
   logs:     Logs,
+  worlds:   Option<Result<Vec<World>, String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -321,6 +331,15 @@ pub enum Message {
   LogAction(text_editor::Action),
   Follow(bool),
   LogFont(u16),
+
+  WorldsLoaded(Result<Vec<World>, String>),
+  RefreshWorlds,
+  ImportWorld,
+  ImportWorldFrom(PathBuf),
+  DuplicateWorld(String),
+  AskDeleteWorld(String),
+  WorldChanged(Result<String, String>),
+  CopySeed(i32),
 }
 
 pub fn load_mods(shared: &Shared, id: &str) -> Task<AppMessage> {
@@ -358,19 +377,44 @@ impl State {
         follow: true,
         ..Logs::default()
       },
+      worlds: None,
     }
   }
 
   /// Work to do when the instance page is shown.
   pub fn enter(&self, shared: &Shared) -> Task<AppMessage> {
-    let mods = load_mods(shared, &self.id);
-    if self.tab == Tab::Browse {
-      Task::batch([mods, browse::enter(&self.browse, shared)])
-    } else if self.tab == Tab::Logs {
-      Task::batch([mods, self.refresh_logs(shared)])
-    } else {
-      mods
+    let lists =
+      Task::batch([load_mods(shared, &self.id), self.load_worlds(shared)]);
+    match self.tab {
+      Tab::Browse => Task::batch([lists, browse::enter(&self.browse, shared)]),
+      Tab::Logs => Task::batch([lists, self.refresh_logs(shared)]),
+      Tab::Mods | Tab::Worlds | Tab::Settings => lists,
     }
+  }
+
+  fn load_worlds(&self, shared: &Shared) -> Task<AppMessage> {
+    let lithic = shared.lithic.clone();
+    let id = self.id.clone();
+    Task::perform(
+      blocking(move || lithic.worlds(&lithic.instance(&id)?)),
+      |r| AppMessage::Instance(Message::WorldsLoaded(r)),
+    )
+  }
+
+  /// Runs `f` against the instance's saves unless the game is running. `f`
+  /// returns the message shown when it succeeds.
+  fn world_change<F>(&self, shared: &mut Shared, f: F) -> Task<AppMessage>
+  where
+    F: FnOnce(&Lithic, &Instance) -> CoreResult<String> + Send + 'static,
+  {
+    if shared.is_running(&self.id) {
+      return shared.toasts.warning(t("worlds-busy"));
+    }
+    let lithic = shared.lithic.clone();
+    let id = self.id.clone();
+    Task::perform(blocking(move || f(&lithic, &lithic.instance(&id)?)), |r| {
+      AppMessage::Instance(Message::WorldChanged(r))
+    })
   }
 
   pub fn follows_log(&self) -> bool {
@@ -498,6 +542,9 @@ impl State {
         }
         if tab == Tab::Logs {
           return self.refresh_logs(shared);
+        }
+        if tab == Tab::Worlds {
+          return self.load_worlds(shared);
         }
         if tab == Tab::Settings
           && !self.form.dirty
@@ -643,6 +690,7 @@ impl State {
             Folder::Data => i.data_dir(),
             Folder::Mods => i.mods_dir(),
             Folder::Logs => i.game_logs_dir(),
+            Folder::Saves => i.saves_dir(),
           };
           let _ = fs::create_dir_all(&path);
           return Task::done(AppMessage::Open(path.display().to_string()));
@@ -889,8 +937,54 @@ impl State {
           ),
         ));
       },
+
+      Message::WorldsLoaded(result) => self.worlds = Some(result),
+      Message::RefreshWorlds => return self.load_worlds(shared),
+      Message::ImportWorld => {
+        return Task::future(pick_save(t("worlds-import-title"))).and_then(
+          |p| Task::done(AppMessage::Instance(Message::ImportWorldFrom(p))),
+        );
+      },
+      Message::ImportWorldFrom(path) => {
+        return self.world_change(shared, move |l, i| {
+          l.import_world(i, &path)?;
+          Ok(t("worlds-imported"))
+        });
+      },
+      Message::DuplicateWorld(file_name) => {
+        return self.world_change(shared, move |l, i| {
+          let copy = l.duplicate_world(i, &file_name)?;
+          Ok(t1("worlds-duplicated", "file", file_name_string(&copy)))
+        });
+      },
+      Message::AskDeleteWorld(file_name) => {
+        let name = self
+          .world(&file_name)
+          .map_or_else(|| file_name.clone(), |w| w.display_name().to_string());
+        self.confirm = Some(Confirm::DeleteWorld { file_name, name });
+      },
+      Message::WorldChanged(result) => {
+        let toast = match result {
+          Ok(done) => shared.toasts.success(done),
+          Err(e) => shared.toasts.error(t("worlds-change-failed"), Some(e)),
+        };
+        return Task::batch([toast, self.load_worlds(shared)]);
+      },
+      Message::CopySeed(seed) => {
+        return Task::batch([
+          clipboard::write(seed.to_string()),
+          shared.toasts.info(t("worlds-seed-copied")),
+        ]);
+      },
     }
     Task::none()
+  }
+
+  fn world(&self, file_name: &str) -> Option<&World> {
+    match &self.worlds {
+      Some(Ok(worlds)) => worlds.iter().find(|w| w.file_name == file_name),
+      _ => None,
+    }
   }
 
   fn edit(&mut self, f: impl FnOnce(&mut Form)) {
@@ -954,6 +1048,12 @@ impl State {
         ))
         .and_then(|p| Task::done(AppMessage::Instance(Message::ExportTo(p))))
       },
+      Confirm::DeleteWorld { file_name, name } => {
+        self.world_change(shared, move |l, i| {
+          l.delete_world(i, &file_name)?;
+          Ok(t1("worlds-deleted", "name", name))
+        })
+      },
     }
   }
 
@@ -965,6 +1065,7 @@ impl State {
     let body: Element<Message> = match self.tab {
       Tab::Mods => self.mods_tab(instance, shared),
       Tab::Browse => self.browse.content(shared).map(Message::Browse),
+      Tab::Worlds => self.worlds_tab(shared),
       Tab::Logs => self.logs_tab(shared),
       Tab::Settings => self.settings_tab(instance, shared),
     };
@@ -1137,9 +1238,14 @@ impl State {
       Some(Ok(m)) => t1("instance-tab-mods-count", "count", m.len()),
       _ => t("instance-tab-mods"),
     };
+    let worlds_label = match &self.worlds {
+      Some(Ok(w)) => t1("instance-tab-worlds-count", "count", w.len()),
+      _ => t("instance-tab-worlds"),
+    };
     row![
       tab(mods_label, Tab::Mods),
       tab(t("instance-tab-browse"), Tab::Browse),
+      tab(worlds_label, Tab::Worlds),
       tab(t("instance-tab-logs"), Tab::Logs),
       tab(t("instance-tab-settings"), Tab::Settings),
     ]
@@ -1330,6 +1436,54 @@ impl State {
         .into()
     };
     column![bar, view].spacing(10).height(Fill).into()
+  }
+
+  fn worlds_tab(&self, shared: &Shared) -> Element<'_, Message> {
+    let running = shared.is_running(&self.id);
+    let import = (!running).then_some(Message::ImportWorld);
+    let toolbar = row![
+      space::horizontal(),
+      widget::icon_button(
+        Icon::Refresh,
+        t("common-refresh"),
+        Some(Message::RefreshWorlds)
+      ),
+      widget::secondary_icon(
+        Icon::Folder,
+        t("worlds-open-folder"),
+        Some(Message::Open(Folder::Saves))
+      ),
+      widget::secondary_icon(Icon::Import, t("worlds-import"), import.clone()),
+    ]
+    .spacing(8)
+    .align_y(Center);
+
+    let mut col = column![toolbar].spacing(12);
+    if running {
+      col = col.push(widget::notice(text(t("worlds-busy")), Tone::Neutral));
+    }
+    let list: Element<Message> = match &self.worlds {
+      None => widget::loading(t("loading")),
+      Some(Err(e)) => widget::notice(text(e.clone()), Tone::Bad),
+      Some(Ok(worlds)) if worlds.is_empty() => {
+        widget::empty(
+          t("worlds-none-title"),
+          t("worlds-none-body"),
+          Some(widget::secondary(t("worlds-import"), import)),
+        )
+      },
+      Some(Ok(worlds)) => {
+        scrollable(column![
+          widget::card(widget::divided(
+            worlds.iter().map(|w| world_row(w, running)),
+          ))
+          .padding(0)
+        ])
+        .height(Fill)
+        .into()
+      },
+    };
+    col.push(list).height(Fill).into()
   }
 
   fn settings_tab<'a>(
@@ -1625,6 +1779,16 @@ impl State {
           500.0,
         )
       },
+      Confirm::DeleteWorld { file_name, name } => {
+        widget::confirm(
+          t1("worlds-delete-title", "name", name.clone()),
+          t1("worlds-delete-body", "file", file_name.clone()),
+          t("worlds-delete"),
+          true,
+          Message::Confirmed,
+          Message::CloseConfirm,
+        )
+      },
     }
   }
 }
@@ -1720,6 +1884,97 @@ fn mod_row<'a>(
   )
   .padding([8, 14])
   .into()
+}
+
+fn world_row(w: &World, running: bool) -> Element<'_, Message> {
+  let title = text(w.display_name()).font(widget::bold());
+  let mut name = row![].spacing(8).align_y(Center);
+  let mut details = vec![w.file_name.clone(), format_size(w.size)];
+  if let Some(ms) = w.modified_ms {
+    details.push(t1("worlds-saved", "when", format_time(ms)));
+  }
+  let seed = if let Some(info) = &w.info {
+    name = match (&info.created_by, &info.created_version) {
+      (Some(who), Some(version)) => {
+        name.push(widget::tip(
+          title,
+          t2(
+            "worlds-created",
+            "who",
+            who.clone(),
+            "version",
+            version.clone(),
+          ),
+        ))
+      },
+      _ => name.push(title),
+    };
+    if let Some(code) = &info.playstyle {
+      name = name.push(widget::badge(playstyle_label(code), Tone::Accent));
+    }
+    if let Some(secs) = info.played_seconds {
+      let ms = i64::try_from(secs.saturating_mul(1000)).unwrap_or(i64::MAX);
+      details.push(t1("worlds-played", "time", format_duration(ms)));
+    }
+    if let Some(version) = &info.saved_version {
+      details.push(version.clone());
+    }
+    info.seed
+  } else {
+    name = name.push(title).push(widget::tip(
+      widget::badge(t("worlds-unreadable"), Tone::Warn),
+      t("worlds-unreadable-hint"),
+    ));
+    None
+  };
+
+  let mut meta = row![text(details.join("  |  ")).size(12).style(style::muted)]
+    .spacing(8)
+    .align_y(Center);
+  if let Some(seed) = seed {
+    meta = meta.push(widget::tip(
+      widget::link(
+        t1("worlds-seed", "seed", seed.to_string()),
+        Message::CopySeed(seed),
+      ),
+      t("worlds-copy-seed"),
+    ));
+  }
+
+  let actions = row![
+    widget::icon_button(
+      Icon::Copy,
+      t("worlds-duplicate"),
+      (!running).then(|| Message::DuplicateWorld(w.file_name.clone())),
+    ),
+    widget::icon_button(
+      Icon::Trash,
+      t("worlds-delete"),
+      (!running).then(|| Message::AskDeleteWorld(w.file_name.clone())),
+    ),
+  ]
+  .spacing(2)
+  .align_y(Center);
+
+  container(
+    row![column![name, meta].spacing(4).width(Fill), actions]
+      .spacing(12)
+      .align_y(Center),
+  )
+  .padding([8, 14])
+  .into()
+}
+
+/// The game's English name for a playstyle code.
+fn playstyle_label(code: &str) -> String {
+  match code {
+    "surviveandbuild" => t("playstyle-surviveandbuild"),
+    "exploration" => t("playstyle-exploration"),
+    "wildernesssurvival" => t("playstyle-wildernesssurvival"),
+    "homosapiens" => t("playstyle-homosapiens"),
+    "creativebuilding" => t("playstyle-creativebuilding"),
+    other => other.to_string(),
+  }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

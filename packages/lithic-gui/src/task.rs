@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use lithic_core::Result as CoreResult;
+use lithic_core::{Result as CoreResult, world::SAVE_EXTENSION};
 use rfd::AsyncFileDialog;
 use tokio::task::spawn_blocking;
 
@@ -35,6 +35,15 @@ pub async fn pick_pack(title: String) -> Option<PathBuf> {
   AsyncFileDialog::new()
     .set_title(title)
     .add_filter("Lithic pack", &["zip"])
+    .pick_file()
+    .await
+    .map(|h| h.path().to_path_buf())
+}
+
+pub async fn pick_save(title: String) -> Option<PathBuf> {
+  AsyncFileDialog::new()
+    .set_title(title)
+    .add_filter("Vintage Story world", &[SAVE_EXTENSION])
     .pick_file()
     .await
     .map(|h| h.path().to_path_buf())
