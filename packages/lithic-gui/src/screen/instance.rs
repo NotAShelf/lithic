@@ -1,4 +1,10 @@
-use std::{collections::BTreeMap, fmt, fs, path::PathBuf};
+use std::{
+  collections::BTreeMap,
+  fmt,
+  fs,
+  path::PathBuf,
+  sync::atomic::{AtomicU64, Ordering},
+};
 
 use iced::{
   Center,
@@ -116,6 +122,12 @@ enum Confirm {
   },
 }
 
+static NEXT_FORM_IDENTITY: AtomicU64 = AtomicU64::new(1);
+
+fn next_form_identity() -> u64 {
+  NEXT_FORM_IDENTITY.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Debug, Default)]
 struct Form {
   name:       String,
@@ -129,6 +141,8 @@ struct Form {
   pre_launch: String,
   post_exit:  String,
   mods_dir:   Option<PathBuf>,
+  identity:   u64,
+  revision:   u64,
   dirty:      bool,
   saving:     bool,
   error:      Option<String>,
@@ -164,6 +178,8 @@ impl Form {
       pre_launch: shell_words::join(&instance.launch.pre_launch),
       post_exit: shell_words::join(&instance.launch.post_exit),
       mods_dir: instance.mods_dir.clone(),
+      identity: next_form_identity(),
+      revision: 0,
       dirty: false,
       saving: false,
       error: None,
@@ -328,7 +344,7 @@ pub enum Message {
   FormPickMods,
   FormModsDir(Option<PathBuf>),
   Save,
-  Saved(Result<(), String>),
+  Saved(String, u64, u64, Result<(), String>),
   Revert,
 
   SelectLog(PathBuf),
@@ -900,54 +916,9 @@ impl State {
           self.form = Form::from(i, shared);
         }
       },
-      Message::Save => {
-        if self.form.saving {
-          return Task::none();
-        }
-        let parsed = match self.form.parse() {
-          Ok(p) => p,
-          Err(e) => {
-            self.form.error = Some(e);
-            return Task::none();
-          },
-        };
-        self.form.saving = true;
-        let lithic = shared.lithic.clone();
-        let id = self.id.clone();
-        return Task::perform(
-          blocking(move || {
-            lithic.update_instance(&id, |i| {
-              i.name = parsed.name;
-              i.group = parsed.group;
-              i.notes = parsed.notes;
-              i.game_version = parsed.game;
-              i.account = parsed.account;
-              i.launch.args = parsed.args;
-              i.launch.env = parsed.env;
-              i.launch.wrapper = parsed.wrapper;
-              i.launch.pre_launch = parsed.pre_launch;
-              i.launch.post_exit = parsed.post_exit;
-              i.mods_dir = parsed.mods_dir;
-              Ok(())
-            })
-          }),
-          |r| AppMessage::Instance(Message::Saved(r)),
-        );
-      },
-      Message::Saved(result) => {
-        self.form.saving = false;
-        match result {
-          Ok(()) => {
-            self.form.dirty = false;
-            self.form.error = None;
-            return Task::batch([
-              shared.toasts.success(t("instance-saved")),
-              Task::done(AppMessage::Reload),
-              load_mods(shared, &self.id),
-            ]);
-          },
-          Err(e) => self.form.error = Some(e),
-        }
+      Message::Save => return self.save_form(shared),
+      Message::Saved(instance, identity, revision, result) => {
+        return self.form_saved(shared, &instance, identity, revision, result);
       },
 
       Message::SelectLog(path) => {
@@ -1076,6 +1047,78 @@ impl State {
     Task::none()
   }
 
+  fn save_form(&mut self, shared: &Shared) -> Task<AppMessage> {
+    if self.form.saving {
+      return Task::none();
+    }
+    let parsed = match self.form.parse() {
+      Ok(parsed) => parsed,
+      Err(error) => {
+        self.form.error = Some(error);
+        return Task::none();
+      },
+    };
+    self.form.saving = true;
+    let identity = self.form.identity;
+    let revision = self.form.revision;
+    let lithic = shared.lithic.clone();
+    let message_id = self.id.clone();
+    let work_id = message_id.clone();
+    Task::perform(
+      blocking(move || {
+        lithic.update_instance(&work_id, |i| {
+          i.name = parsed.name;
+          i.group = parsed.group;
+          i.notes = parsed.notes;
+          i.game_version = parsed.game;
+          i.account = parsed.account;
+          i.launch.args = parsed.args;
+          i.launch.env = parsed.env;
+          i.launch.wrapper = parsed.wrapper;
+          i.launch.pre_launch = parsed.pre_launch;
+          i.launch.post_exit = parsed.post_exit;
+          i.mods_dir = parsed.mods_dir;
+          Ok(())
+        })
+      }),
+      move |result| {
+        AppMessage::Instance(Message::Saved(
+          message_id, identity, revision, result,
+        ))
+      },
+    )
+  }
+
+  fn form_saved(
+    &mut self,
+    shared: &mut Shared,
+    instance: &str,
+    identity: u64,
+    revision: u64,
+    result: Result<(), String>,
+  ) -> Task<AppMessage> {
+    if instance != self.id || identity != self.form.identity {
+      return Task::none();
+    }
+    self.form.saving = false;
+    match result {
+      Ok(()) if self.form.revision == revision => {
+        self.form.dirty = false;
+        self.form.error = None;
+        Task::batch([
+          shared.toasts.success(t("instance-saved")),
+          Task::done(AppMessage::Reload),
+          load_mods(shared, &self.id),
+        ])
+      },
+      Ok(()) => Task::none(),
+      Err(error) => {
+        self.form.error = Some(error);
+        Task::none()
+      },
+    }
+  }
+
   fn world(&self, file_name: &str) -> Option<&World> {
     match &self.worlds {
       Some(Ok(worlds)) => worlds.iter().find(|w| w.file_name == file_name),
@@ -1085,6 +1128,7 @@ impl State {
 
   fn edit(&mut self, f: impl FnOnce(&mut Form)) {
     f(&mut self.form);
+    self.form.revision = self.form.revision.wrapping_add(1);
     self.form.dirty = true;
     self.form.error = None;
   }
@@ -1148,14 +1192,11 @@ impl State {
         let Some(form) = self.world_form.as_ref() else {
           return Task::none();
         };
-        let seed = match form.seed.trim().parse::<i32>() {
-          Ok(seed) => seed,
-          Err(_) => {
-            if let Some(form) = &mut self.world_form {
-              form.error = Some(t("worlds-seed-invalid"));
-            }
-            return Task::none();
-          },
+        let Ok(seed) = form.seed.trim().parse::<i32>() else {
+          if let Some(form) = &mut self.world_form {
+            form.error = Some(t("worlds-seed-invalid"));
+          }
+          return Task::none();
         };
         if let Some(form) = &mut self.world_form {
           form.saving = true;
@@ -1189,27 +1230,38 @@ impl State {
       .padding(24)
       .height(Fill);
 
-    let dialog = if let Some(confirm) = self.confirm.as_ref() {
-      Some((Self::confirm_view(confirm, instance), Message::CloseConfirm))
-    } else if let Some(editor) = self.settings.view() {
-      Some((
-        editor.map(Message::ModSettings),
-        Message::ModSettings(settings::Message::Close),
-      ))
-    } else if let Some(form) = self.world_form.as_ref() {
-      Some((worlds::view(form), Message::CancelWorldEdit))
-    } else {
-      self
-        .browse
-        .details(shared)
-        .filter(|_| self.tab == Tab::Browse)
-        .map(|details| {
-          (
-            details.map(Message::Browse),
-            Message::Browse(browse::Message::CloseDetails),
-          )
-        })
-    };
+    let dialog = self.confirm.as_ref().map_or_else(
+      || {
+        self.settings.view().map_or_else(
+          || {
+            self.world_form.as_ref().map_or_else(
+              || {
+                self
+                  .browse
+                  .details(shared)
+                  .filter(|_| self.tab == Tab::Browse)
+                  .map(|details| {
+                    (
+                      details.map(Message::Browse),
+                      Message::Browse(browse::Message::CloseDetails),
+                    )
+                  })
+              },
+              |form| Some((worlds::view(form), Message::CancelWorldEdit)),
+            )
+          },
+          |editor| {
+            Some((
+              editor.map(Message::ModSettings),
+              Message::ModSettings(settings::Message::Close),
+            ))
+          },
+        )
+      },
+      |confirm| {
+        Some((Self::confirm_view(confirm, instance), Message::CloseConfirm))
+      },
+    );
     widget::layered(content, dialog)
   }
 
@@ -2203,6 +2255,23 @@ mod tests {
     state.form.env = text_editor::Content::with_text("A=1\n\nB = two=2");
     let parsed = state.form.parse().ok().unwrap();
     assert_eq!(parsed.env.get("B").map(String::as_str), Some(" two=2"));
+  }
+
+  #[test]
+  fn form_save_completion_keeps_newer_edits() {
+    let (_d, shared, id) = setup();
+    let mut state = State::new(&id, &shared);
+    let mut shared = shared;
+    let _ = state.update(Message::FormName("before".into()), &mut shared);
+    let identity = state.form.identity;
+    let revision = state.form.revision;
+    state.form.saving = true;
+    let _ = state.update(Message::FormName("after".into()), &mut shared);
+    let _ =
+      state.update(Message::Saved(id, identity, revision, Ok(())), &mut shared);
+    assert!(state.form.dirty);
+    assert!(!state.form.saving);
+    assert_eq!(state.form.name, "after");
   }
 
   #[test]

@@ -10,7 +10,7 @@ homepage.workspace     = true
 repository.workspace   = true
 
 [dependencies]
-iced = { workspace = true }
+iced = { workspace = true, features = [ "wgpu", "x11", "wayland", "svg" ] }
 
 [lints]
 workspace = true

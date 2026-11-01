@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, fmt, path::PathBuf};
+use std::{
+  collections::BTreeMap,
+  fmt,
+  path::{Path, PathBuf},
+  sync::atomic::{AtomicU64, Ordering},
+};
 
 use iced::{
   Element,
@@ -27,22 +32,30 @@ impl fmt::Display for Choice {
   }
 }
 
+static NEXT_EDITOR_IDENTITY: AtomicU64 = AtomicU64::new(1);
+
+fn next_editor_identity() -> u64 {
+  NEXT_EDITOR_IDENTITY.fetch_add(1, Ordering::Relaxed)
+}
+
 #[derive(Debug)]
 struct Editor {
   mod_id:   String,
   files:    Vec<ModConfig>,
+  identity: u64,
   selected: Option<PathBuf>,
   json:     Option<Value>,
   inputs:   BTreeMap<Vec<String>, String>,
   raw:      text_editor::Content,
   loaded:   bool,
+  revision: u64,
   dirty:    bool,
   saving:   bool,
   error:    Option<String>,
 }
 
 impl Editor {
-  fn new(mod_id: String, files: Vec<ModConfig>) -> Self {
+  fn new(mod_id: String, files: Vec<ModConfig>, identity: u64) -> Self {
     let selected = files
       .iter()
       .find(|file| {
@@ -57,11 +70,13 @@ impl Editor {
     Self {
       mod_id,
       files,
+      identity,
       selected,
       json: None,
       inputs: BTreeMap::new(),
       raw: text_editor::Content::new(),
       loaded: false,
+      revision: 0,
       dirty: false,
       saving: false,
       error: None,
@@ -72,13 +87,16 @@ impl Editor {
     self.selected.clone().map(Choice)
   }
 
-  fn select(&mut self, path: PathBuf) {
+  fn select(&mut self, path: PathBuf, identity: u64) {
+    self.identity = identity;
     self.selected = Some(path);
     self.json = None;
     self.inputs.clear();
     self.raw = text_editor::Content::new();
     self.loaded = false;
+    self.revision = 0;
     self.dirty = false;
+    self.saving = false;
     self.error = None;
   }
 
@@ -97,30 +115,41 @@ pub struct State {
 }
 
 #[derive(Debug, Clone)]
+pub struct SaveResult {
+  instance: String,
+  identity: u64,
+  revision: u64,
+  path:     PathBuf,
+  result:   Result<String, String>,
+}
+
+#[derive(Debug, Clone)]
 pub enum Message {
-  Loaded(Result<Vec<ModConfig>, String>),
+  Loaded(String, Result<Vec<ModConfig>, String>),
   Open(String),
   Close,
   Discard,
   Select(Choice),
-  FileLoaded(Result<(PathBuf, String), String>),
+  FileLoaded(String, u64, PathBuf, Result<String, String>),
   Field(Vec<String>, String),
   Raw(text_editor::Action),
   Save,
-  Saved(Result<(PathBuf, String), String>),
+  Saved(SaveResult),
 }
 
 pub fn load(shared: &Shared, id: &str) -> Task<AppMessage> {
   let lithic = shared.lithic.clone();
   let id = id.to_string();
+  let message_id = id.clone();
   Task::perform(
     blocking(move || lithic.mod_configs(&lithic.instance(&id)?)),
-    |result| {
-      AppMessage::Instance(super::Message::ModSettings(Message::Loaded(result)))
+    move |result| {
+      AppMessage::Instance(super::Message::ModSettings(Message::Loaded(
+        message_id, result,
+      )))
     },
   )
 }
-
 impl State {
   pub fn update(
     &mut self,
@@ -129,19 +158,23 @@ impl State {
     id: &str,
   ) -> Task<AppMessage> {
     match message {
-      Message::Loaded(result) => self.files = Some(result),
-      Message::Open(mod_id) => {
-        let Some(Ok(files)) = &self.files else {
-          return shared.toasts.info(t("mod-settings-loading"));
-        };
-        if files.is_empty() {
-          return shared.toasts.info(t("mod-settings-none"));
+      Message::Loaded(instance, result) => {
+        if instance == id {
+          self.files = Some(result);
         }
-        let editor = Editor::new(mod_id, files.clone());
+      },
+      Message::Open(mod_id) => {
+        let files = match &self.files {
+          Some(Ok(files)) if !files.is_empty() => files.clone(),
+          Some(Ok(_)) => return shared.toasts.info(t("mod-settings-none")),
+          _ => return shared.toasts.info(t("mod-settings-loading")),
+        };
+        let identity = next_editor_identity();
+        let editor = Editor::new(mod_id, files, identity);
         let path = editor.selected.clone();
         self.editor = Some(editor);
         if let Some(path) = path {
-          return self.load_file(shared, id, path);
+          return Self::load_file(shared, id, identity, path);
         }
       },
       Message::Close => {
@@ -152,6 +185,7 @@ impl State {
       },
       Message::Discard => self.editor = None,
       Message::Select(choice) => {
+        let identity = next_editor_identity();
         let Some(editor) = &mut self.editor else {
           return Task::none();
         };
@@ -162,57 +196,18 @@ impl State {
           return shared.toasts.warning(t("mod-settings-unsaved"));
         }
         let path = choice.0;
-        editor.select(path.clone());
-        return self.load_file(shared, id, path);
+        editor.select(path.clone(), identity);
+        return Self::load_file(shared, id, identity, path);
       },
-      Message::FileLoaded(result) => {
-        match result {
-          Ok((path, contents)) => {
-            let Some(editor) = &mut self.editor else {
-              return Task::none();
-            };
-            if editor.selected.as_ref() != Some(&path) {
-              return Task::none();
-            }
-            editor.loaded = true;
-            editor.dirty = false;
-            editor.error = None;
-            if editor
-              .selected_file()
-              .is_some_and(|file| file.format == Format::Json)
-            {
-              match serde_json::from_str(&contents) {
-                Ok(value) => {
-                  editor.inputs = json_inputs(&value, Vec::new());
-                  editor.json = Some(value);
-                },
-                Err(error) => {
-                  editor.json = None;
-                  editor.raw = text_editor::Content::with_text(&contents);
-                  editor.error = Some(t1(
-                    "mod-settings-invalid-json",
-                    "error",
-                    error.to_string(),
-                  ));
-                },
-              }
-            } else {
-              editor.json = None;
-              editor.raw = text_editor::Content::with_text(&contents);
-            }
-          },
-          Err(error) => {
-            if let Some(editor) = &mut self.editor {
-              editor.error = Some(error);
-            }
-          },
-        }
+      Message::FileLoaded(instance, identity, path, result) => {
+        return self.file_loaded(id, &instance, identity, &path, result);
       },
       Message::Field(path, value) => {
         if let Some(editor) = &mut self.editor
           && let Some(json) = &mut editor.json
         {
           editor.inputs.insert(path.clone(), value.clone());
+          editor.revision = editor.revision.wrapping_add(1);
           editor.dirty = true;
           editor.error = None;
           if let Err(error) = set_json_value(json, &path, &value) {
@@ -222,109 +217,203 @@ impl State {
       },
       Message::Raw(action) => {
         if let Some(editor) = &mut self.editor {
+          if !editor.loaded {
+            return Task::none();
+          }
           if action.is_edit() {
+            editor.revision = editor.revision.wrapping_add(1);
             editor.dirty = true;
             editor.error = None;
           }
           editor.raw.perform(action);
         }
       },
-      Message::Save => {
-        let Some(editor) = &mut self.editor else {
-          return Task::none();
-        };
-        let Some(path) = editor.selected.clone() else {
-          return Task::none();
-        };
-        if editor.saving || !editor.loaded {
-          return Task::none();
-        }
-        let contents = if let Some(json) = &editor.json {
-          let mut committed = json.clone();
-          for (path, value) in &editor.inputs {
-            if let Err(error) = set_json_value(&mut committed, path, value) {
-              editor.error = Some(error);
-              return Task::none();
-            }
-          }
-          match serde_json::to_string_pretty(&committed) {
-            Ok(text) => format!("{text}\n"),
-            Err(error) => {
-              editor.error = Some(error.to_string());
-              return Task::none();
-            },
-          }
-        } else {
-          editor.raw.text()
-        };
-        editor.saving = true;
-        let lithic = shared.lithic.clone();
-        let id = id.to_string();
-        return Task::perform(
-          blocking(move || {
-            let instance = lithic.instance(&id)?;
-            lithic
-              .write_mod_config(&instance, &path, &contents)
-              .map(|()| (path, contents))
-          }),
-          |result| {
-            AppMessage::Instance(super::Message::ModSettings(Message::Saved(
-              result,
-            )))
-          },
-        );
-      },
-      Message::Saved(result) => {
-        let Some(editor) = &mut self.editor else {
-          return Task::none();
-        };
-        match result {
-          Ok((path, contents)) => {
-            if editor.selected.as_ref() != Some(&path) {
-              return Task::none();
-            }
-            editor.saving = false;
-            editor.dirty = false;
-            editor.error = None;
-            if editor.json.is_none() {
-              editor.raw = text_editor::Content::with_text(&contents);
-            }
-            return shared.toasts.success(t("mod-settings-saved"));
-          },
-          Err(error) => {
-            editor.saving = false;
-            editor.error = Some(error);
-          },
-        }
-      },
+      Message::Save => return self.save(shared, id),
+      Message::Saved(saved) => return self.saved(shared, id, saved),
     }
     Task::none()
   }
 
-  fn load_file(
-    &self,
-    shared: &Shared,
+  fn file_loaded(
+    &mut self,
     id: &str,
-    path: PathBuf,
+    instance: &str,
+    identity: u64,
+    path: &Path,
+    result: Result<String, String>,
   ) -> Task<AppMessage> {
+    if instance != id {
+      return Task::none();
+    }
+    let Some(editor) = &mut self.editor else {
+      return Task::none();
+    };
+    if editor.identity != identity || editor.selected.as_deref() != Some(path) {
+      return Task::none();
+    }
+    match result {
+      Ok(contents) => {
+        editor.loaded = true;
+        editor.revision = 0;
+        editor.dirty = false;
+        editor.saving = false;
+        editor.error = None;
+        if editor
+          .selected_file()
+          .is_some_and(|file| file.format == Format::Json)
+        {
+          match serde_json::from_str(&contents) {
+            Ok(value) => {
+              editor.inputs = json_inputs(&value, Vec::new());
+              editor.json = Some(value);
+            },
+            Err(error) => {
+              editor.json = None;
+              editor.raw = text_editor::Content::with_text(&contents);
+              editor.error = Some(t1(
+                "mod-settings-invalid-json",
+                "error",
+                error.to_string(),
+              ));
+            },
+          }
+        } else {
+          editor.json = None;
+          editor.raw = text_editor::Content::with_text(&contents);
+        }
+      },
+      Err(error) => editor.error = Some(error),
+    }
+    Task::none()
+  }
+
+  fn save(&mut self, shared: &Shared, id: &str) -> Task<AppMessage> {
+    let Some(editor) = &mut self.editor else {
+      return Task::none();
+    };
+    let Some(path) = editor.selected.clone() else {
+      return Task::none();
+    };
+    if editor.saving || !editor.loaded {
+      return Task::none();
+    }
+    let contents = if let Some(json) = &editor.json {
+      let mut committed = json.clone();
+      for (path, value) in &editor.inputs {
+        if let Err(error) = set_json_value(&mut committed, path, value) {
+          editor.error = Some(error);
+          return Task::none();
+        }
+      }
+      match serde_json::to_string_pretty(&committed) {
+        Ok(text) => format!("{text}\n"),
+        Err(error) => {
+          editor.error = Some(error.to_string());
+          return Task::none();
+        },
+      }
+    } else {
+      editor.raw.text()
+    };
+    editor.saving = true;
+    let identity = editor.identity;
+    let revision = editor.revision;
+    let message_path = path.clone();
+    let message_id = id.to_string();
     let lithic = shared.lithic.clone();
-    let id = id.to_string();
+    let work_id = id.to_string();
     Task::perform(
       blocking(move || {
-        let instance = lithic.instance(&id)?;
+        let instance = lithic.instance(&work_id)?;
         lithic
-          .read_mod_config(&instance, &path)
-          .map(|contents| (path, contents))
+          .write_mod_config(&instance, &path, &contents)
+          .map(|()| contents)
       }),
-      |result| {
-        AppMessage::Instance(super::Message::ModSettings(Message::FileLoaded(
-          result,
+      move |result| {
+        AppMessage::Instance(super::Message::ModSettings(Message::Saved(
+          SaveResult {
+            instance: message_id,
+            identity,
+            revision,
+            path: message_path,
+            result,
+          },
         )))
       },
     )
   }
 
-  pub fn view<'a>(&'a self) -> Option<Element<'a, Message>> {
+  fn saved(
+    &mut self,
+    shared: &mut Shared,
+    id: &str,
+    saved: SaveResult,
+  ) -> Task<AppMessage> {
+    let SaveResult {
+      instance,
+      identity,
+      revision,
+      path,
+      result,
+    } = saved;
+    if instance != id {
+      return Task::none();
+    }
+    let Some(editor) = &mut self.editor else {
+      return Task::none();
+    };
+    if editor.identity != identity
+      || editor.selected.as_deref() != Some(path.as_path())
+      || !editor.saving
+    {
+      return Task::none();
+    }
+    match result {
+      Ok(contents) => {
+        editor.saving = false;
+        if editor.revision == revision {
+          editor.dirty = false;
+          editor.error = None;
+          if editor.json.is_none() {
+            editor.raw = text_editor::Content::with_text(&contents);
+          }
+        }
+        shared.toasts.success(t("mod-settings-saved"))
+      },
+      Err(error) => {
+        editor.saving = false;
+        editor.error = Some(error);
+        Task::none()
+      },
+    }
+  }
+
+  fn load_file(
+    shared: &Shared,
+    id: &str,
+    identity: u64,
+    path: PathBuf,
+  ) -> Task<AppMessage> {
+    let lithic = shared.lithic.clone();
+    let message_id = id.to_string();
+    let work_id = message_id.clone();
+    let message_path = path.clone();
+    Task::perform(
+      blocking(move || {
+        let instance = lithic.instance(&work_id)?;
+        lithic.read_mod_config(&instance, &path)
+      }),
+      move |result| {
+        AppMessage::Instance(super::Message::ModSettings(Message::FileLoaded(
+          message_id,
+          identity,
+          message_path,
+          result,
+        )))
+      },
+    )
+  }
+  pub fn view(&self) -> Option<Element<'_, Message>> {
     let editor = self.editor.as_ref()?;
     let choices: Vec<Choice> = editor
       .files
@@ -489,10 +578,7 @@ fn json_leaf<'a>(
     Value::Bool(on) => {
       checkbox(*on)
         .label(t("mod-settings-enabled"))
-        .on_toggle({
-          let path = path.clone();
-          move |on| Message::Field(path.clone(), on.to_string())
-        })
+        .on_toggle(move |on| Message::Field(path.clone(), on.to_string()))
         .into()
     },
     Value::String(_) | Value::Number(_) => {
@@ -631,5 +717,97 @@ mod tests {
     let mut value = json!({"count": 12});
     assert!(set_json_value(&mut value, &["count".into()], "-").is_err());
     assert_eq!(value["count"].as_i64(), Some(12));
+  }
+  #[test]
+  fn save_completion_keeps_edits_made_while_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let lithic =
+      lithic_core::Lithic::new(lithic_core::Paths::rooted(dir.path())).unwrap();
+    let mut shared = Shared::new(lithic);
+    let path = PathBuf::from("example.json");
+    let identity = 7;
+    let mut state = State {
+      files:  None,
+      editor: Some(Editor::new(
+        "example".into(),
+        vec![ModConfig {
+          path:        path.clone(),
+          format:      Format::Json,
+          size:        0,
+          modified_ms: None,
+        }],
+        identity,
+      )),
+    };
+    let _ = state.update(
+      Message::FileLoaded(
+        "instance".into(),
+        identity,
+        path.clone(),
+        Ok(r#"{"enabled":false}"#.into()),
+      ),
+      &mut shared,
+      "instance",
+    );
+    let _ = state.update(
+      Message::Field(vec!["enabled".into()], "true".into()),
+      &mut shared,
+      "instance",
+    );
+    let saved_revision = state.editor.as_ref().unwrap().revision;
+    state.editor.as_mut().unwrap().saving = true;
+    let _ = state.update(
+      Message::Field(vec!["enabled".into()], "false".into()),
+      &mut shared,
+      "instance",
+    );
+    let _ = state.update(
+      Message::Saved(SaveResult {
+        instance: "instance".into(),
+        identity,
+        revision: saved_revision,
+        path,
+        result: Ok(r#"{"enabled":true}"#.into()),
+      }),
+      &mut shared,
+      "instance",
+    );
+    let editor = state.editor.as_ref().unwrap();
+    assert!(editor.dirty);
+    assert!(!editor.saving);
+    assert_eq!(editor.json.as_ref().unwrap()["enabled"], false);
+  }
+
+  #[test]
+  fn stale_file_completion_cannot_replace_new_editor() {
+    let dir = tempfile::tempdir().unwrap();
+    let lithic =
+      lithic_core::Lithic::new(lithic_core::Paths::rooted(dir.path())).unwrap();
+    let mut shared = Shared::new(lithic);
+    let path = PathBuf::from("example.json");
+    let mut state = State {
+      files:  None,
+      editor: Some(Editor::new(
+        "example".into(),
+        vec![ModConfig {
+          path:        path.clone(),
+          format:      Format::Json,
+          size:        0,
+          modified_ms: None,
+        }],
+        2,
+      )),
+    };
+    let _ = state.update(
+      Message::FileLoaded(
+        "instance".into(),
+        1,
+        path,
+        Ok(r#"{"value":"old"}"#.into()),
+      ),
+      &mut shared,
+      "instance",
+    );
+    assert!(!state.editor.as_ref().unwrap().loaded);
   }
 }

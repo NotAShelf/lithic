@@ -4,7 +4,11 @@ use iced::{
 };
 use lithic_core::world::World;
 
-use crate::{i18n::t, style::Tone, widget};
+use crate::{
+  i18n::t,
+  style::{self, Tone},
+  widget,
+};
 
 #[derive(Debug)]
 pub struct Form {
@@ -43,11 +47,9 @@ impl Form {
   }
 }
 
-pub fn view<'a>(form: &'a Form) -> Element<'a, super::Message> {
+pub fn view(form: &Form) -> Element<'_, super::Message> {
   let mut body = column![
-    text(t("worlds-edit-body"))
-      .size(13)
-      .style(crate::style::muted),
+    text(t("worlds-edit-body")).size(13).style(style::muted),
     widget::field(
       t("worlds-name"),
       widget::input("Adventure", &form.name)

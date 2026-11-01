@@ -301,7 +301,7 @@ pub enum Message {
   Change(Change),
   PickBackupDir,
   PickGameDir,
-  Saved(Result<Box<Settings>, String>),
+  Saved(u64, Result<Box<Settings>, String>),
   Open(PathBuf),
   ClearShaderCache,
   ShaderCacheCleared(Result<u64, String>),
@@ -309,7 +309,10 @@ pub enum Message {
 
 #[derive(Debug, Default)]
 pub struct State {
-  section: Section,
+  section:  Section,
+  revision: u64,
+  active:   Option<u64>,
+  pending:  Option<(u64, Change)>,
 }
 
 impl State {
@@ -323,17 +326,7 @@ impl State {
         self.section = section;
         Task::none()
       },
-      Message::Change(change) => {
-        change.apply(&mut shared.settings);
-        let lithic = shared.lithic.clone();
-        Task::perform(
-          blocking(move || {
-            lithic.update_settings(|s| change.apply(s))?;
-            lithic.settings().map(Box::new)
-          }),
-          |r| AppMessage::Settings(Message::Saved(r)),
-        )
-      },
+      Message::Change(change) => self.change(shared, change),
       Message::PickBackupDir => {
         Task::future(pick_folder(t("settings-backups-dir"))).and_then(|d| {
           Task::done(AppMessage::Settings(Message::Change(Change::BackupDir(
@@ -348,16 +341,7 @@ impl State {
           ))))
         })
       },
-      Message::Saved(Ok(settings)) => {
-        shared.settings = *settings;
-        Task::done(AppMessage::CheckSystemTheme)
-      },
-      Message::Saved(Err(e)) => {
-        Task::batch([
-          shared.toasts.error(t("settings-save-failed"), Some(e)),
-          Task::done(AppMessage::Reload),
-        ])
-      },
+      Message::Saved(revision, result) => self.saved(shared, revision, result),
       Message::Open(path) => {
         Task::done(AppMessage::Open(path.display().to_string()))
       },
@@ -384,6 +368,68 @@ impl State {
           .error(t("settings-shader-cache-clear-failed"), Some(e))
       },
     }
+  }
+
+  fn change(
+    &mut self,
+    shared: &mut Shared,
+    change: Change,
+  ) -> Task<AppMessage> {
+    change.apply(&mut shared.settings);
+    let revision = self.revision.wrapping_add(1);
+    self.revision = revision;
+    if self.active.is_some() {
+      self.pending = Some((revision, change));
+      return Task::none();
+    }
+    self.start_save(shared, revision, change)
+  }
+
+  fn saved(
+    &mut self,
+    shared: &mut Shared,
+    revision: u64,
+    result: Result<Box<Settings>, String>,
+  ) -> Task<AppMessage> {
+    if self.active != Some(revision) {
+      return Task::none();
+    }
+    self.active = None;
+    match result {
+      Ok(settings) => {
+        shared.settings = *settings;
+        if let Some((next_revision, change)) = self.pending.take() {
+          change.apply(&mut shared.settings);
+          self.start_save(shared, next_revision, change)
+        } else {
+          Task::done(AppMessage::CheckSystemTheme)
+        }
+      },
+      Err(e) => {
+        self.pending = None;
+        Task::batch([
+          shared.toasts.error(t("settings-save-failed"), Some(e)),
+          Task::done(AppMessage::Reload),
+        ])
+      },
+    }
+  }
+
+  fn start_save(
+    &mut self,
+    shared: &Shared,
+    revision: u64,
+    change: Change,
+  ) -> Task<AppMessage> {
+    self.active = Some(revision);
+    let lithic = shared.lithic.clone();
+    Task::perform(
+      blocking(move || {
+        lithic.update_settings(|s| change.apply(s))?;
+        lithic.settings().map(Box::new)
+      }),
+      move |result| AppMessage::Settings(Message::Saved(revision, result)),
+    )
   }
 
   pub fn view<'a>(&'a self, shared: &'a Shared) -> Element<'a, Message> {
@@ -706,5 +752,19 @@ mod tests {
     assert_eq!(state.section, Section::General);
     let _ = state.update(Message::Section(Section::Storage), &mut shared);
     assert_eq!(state.section, Section::Storage);
+  }
+
+  #[test]
+  fn changes_queue_while_a_save_is_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut shared =
+      Shared::new(Lithic::new(Paths::rooted(dir.path())).unwrap());
+    let mut state = State::default();
+    let _ = state.update(Message::Change(Change::Concurrency(1)), &mut shared);
+    let active = state.active;
+    let _ = state.update(Message::Change(Change::Concurrency(2)), &mut shared);
+    assert!(active.is_some());
+    assert!(state.pending.is_some());
+    assert_eq!(shared.settings.mods.concurrency, 2);
   }
 }
