@@ -425,31 +425,33 @@ fn json_fields<'a>(
 ) -> Element<'a, Message> {
   match value {
     Value::Object(object) => {
-      let mut fields = column![].spacing(10);
+      let mut fields = column![].spacing(14).width(Fill);
       for (key, child) in object {
         let mut child_path = path.clone();
         child_path.push(key.clone());
-        let label = pretty_key(key);
+        let label = key.as_str();
         if child.is_object() || child.is_array() {
           fields = fields.push(
             column![
-              text(label).font(widget::bold()),
+              text(label).size(14).shaping(text::Shaping::Advanced),
               json_fields(child, inputs, child_path)
             ]
             .spacing(6),
           );
         } else {
-          fields = fields.push(widget::field(
-            label,
-            json_leaf(child, inputs, child_path),
-            None,
-          ));
+          fields = fields.push(
+            column![
+              text(label).size(14).shaping(text::Shaping::Advanced),
+              json_leaf(child, inputs, child_path),
+            ]
+            .spacing(6),
+          );
         }
       }
       fields.into()
     },
     Value::Array(array) => {
-      let mut fields = column![].spacing(8);
+      let mut fields = column![].spacing(14).width(Fill);
       for (index, child) in array.iter().enumerate() {
         let mut child_path = path.clone();
         child_path.push(index.to_string());
@@ -457,17 +459,19 @@ fn json_fields<'a>(
         if child.is_object() || child.is_array() {
           fields = fields.push(
             column![
-              text(label).font(widget::bold()),
+              text(label).size(14).shaping(text::Shaping::Advanced),
               json_fields(child, inputs, child_path)
             ]
             .spacing(6),
           );
         } else {
-          fields = fields.push(widget::field(
-            label,
-            json_leaf(child, inputs, child_path),
-            None,
-          ));
+          fields = fields.push(
+            column![
+              text(label).size(14).shaping(text::Shaping::Advanced),
+              json_leaf(child, inputs, child_path),
+            ]
+            .spacing(6),
+          );
         }
       }
       fields.into()
@@ -493,10 +497,26 @@ fn json_leaf<'a>(
     },
     Value::String(_) | Value::Number(_) => {
       let current = inputs.get(&path).map_or("", String::as_str);
-      widget::input("", current)
+      let control = widget::input("", current)
+        .size(14)
         .on_input(move |value| Message::Field(path.clone(), value))
-        .padding(8)
+        .padding(8);
+      if value.is_string()
+        && (current.chars().count() > 60 || current.contains('\n'))
+      {
+        column![
+          text(current)
+            .size(14)
+            .shaping(text::Shaping::Advanced)
+            .width(Fill),
+          control,
+        ]
+        .spacing(6)
+        .width(Fill)
         .into()
+      } else {
+        control.into()
+      }
     },
     Value::Null => text(t("mod-settings-null")).style(style::muted).into(),
     Value::Object(_) | Value::Array(_) => json_fields(value, inputs, path),
@@ -588,22 +608,6 @@ fn parse_json_input(existing: &Value, input: &str) -> Result<Value, String> {
   }
 }
 
-fn pretty_key(key: &str) -> String {
-  let mut output = String::with_capacity(key.len());
-  for (index, character) in key.chars().enumerate() {
-    if character == '_' || character == '-' {
-      output.push(' ');
-    } else if character.is_uppercase() && index > 0 {
-      output.push(' ');
-      output.extend(character.to_lowercase());
-    } else if index == 0 {
-      output.extend(character.to_uppercase());
-    } else {
-      output.push(character);
-    }
-  }
-  output
-}
 #[cfg(test)]
 #[expect(
   clippy::unwrap_used,
