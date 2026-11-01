@@ -14,14 +14,15 @@ futures            = { workspace = true }
 htmd               = { workspace = true }
 iced               = { workspace = true }
 image              = { workspace = true }
-md-5               = { workspace = true }
 jiff               = { workspace = true }
 lithic-core        = { workspace = true }
 lithic-icons       = { workspace = true }
 lithic-locale      = { workspace = true }
+md-5               = { workspace = true }
 native-theme-iced  = { workspace = true }
 opener             = { workspace = true }
 rfd                = { workspace = true }
+serde_json         = { workspace = true }
 shell-words        = { workspace = true }
 tokio              = { workspace = true }
 tracing            = { workspace = true }
@@ -29,6 +30,3 @@ tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-
-[lints]
-workspace = true

@@ -53,7 +53,8 @@ use crate::{
   task::{blocking, pick_folder, pick_save, save_pack},
   widget,
 };
-
+mod settings;
+mod worlds;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
   Mods,
@@ -109,6 +110,9 @@ enum Confirm {
   DeleteWorld {
     file_name: String,
     name:      String,
+  },
+  ForceWorldEdit {
+    name: String,
   },
 }
 
@@ -254,18 +258,20 @@ struct Logs {
 
 #[derive(Debug)]
 pub struct State {
-  pub id:   String,
-  tab:      Tab,
-  browse:   browse::State,
-  mods:     Option<Result<Vec<InstalledMod>, String>>,
-  problems: Vec<Problem>,
-  filter:   String,
-  updates:  Option<Vec<Update>>,
-  checking: bool,
-  confirm:  Option<Confirm>,
-  form:     Form,
-  logs:     Logs,
-  worlds:   Option<Result<Vec<World>, String>>,
+  pub id:     String,
+  tab:        Tab,
+  browse:     browse::State,
+  mods:       Option<Result<Vec<InstalledMod>, String>>,
+  problems:   Vec<Problem>,
+  filter:     String,
+  updates:    Option<Vec<Update>>,
+  checking:   bool,
+  confirm:    Option<Confirm>,
+  form:       Form,
+  logs:       Logs,
+  worlds:     Option<Result<Vec<World>, String>>,
+  world_form: Option<worlds::Form>,
+  settings:   settings::State,
 }
 
 #[derive(Debug, Clone)]
@@ -334,12 +340,18 @@ pub enum Message {
 
   WorldsLoaded(Result<Vec<World>, String>),
   RefreshWorlds,
+  EditWorld(String),
+  WorldName(String),
+  WorldSeed(String),
+  SaveWorld,
+  CancelWorldEdit,
   ImportWorld,
   ImportWorldFrom(PathBuf),
   DuplicateWorld(String),
   AskDeleteWorld(String),
   WorldChanged(Result<String, String>),
   CopySeed(i32),
+  ModSettings(settings::Message),
 }
 
 pub fn load_mods(shared: &Shared, id: &str) -> Task<AppMessage> {
@@ -378,13 +390,18 @@ impl State {
         ..Logs::default()
       },
       worlds: None,
+      world_form: None,
+      settings: settings::State::default(),
     }
   }
 
   /// Work to do when the instance page is shown.
   pub fn enter(&self, shared: &Shared) -> Task<AppMessage> {
-    let lists =
-      Task::batch([load_mods(shared, &self.id), self.load_worlds(shared)]);
+    let lists = Task::batch([
+      load_mods(shared, &self.id),
+      self.load_worlds(shared),
+      settings::load(shared, &self.id),
+    ]);
     match self.tab {
       Tab::Browse => Task::batch([lists, browse::enter(&self.browse, shared)]),
       Tab::Logs => Task::batch([lists, self.refresh_logs(shared)]),
@@ -401,13 +418,41 @@ impl State {
     )
   }
 
-  /// Runs `f` against the instance's saves unless the game is running. `f`
-  /// returns the message shown when it succeeds.
+  fn save_world(
+    &self,
+    shared: &mut Shared,
+    force: bool,
+    name: String,
+    seed: i32,
+  ) -> Task<AppMessage> {
+    let Some(form) = &self.world_form else {
+      return Task::none();
+    };
+    let file_name = form.file_name.clone();
+    self.world_change_with(shared, force, move |l, i| {
+      l.update_world(i, &file_name, &name, seed)?;
+      Ok(t("worlds-saved-changes"))
+    })
+  }
+
+  /// Runs `f` against the instance's saves unless the game is running.
   fn world_change<F>(&self, shared: &mut Shared, f: F) -> Task<AppMessage>
   where
     F: FnOnce(&Lithic, &Instance) -> CoreResult<String> + Send + 'static,
   {
-    if shared.is_running(&self.id) {
+    self.world_change_with(shared, false, f)
+  }
+
+  fn world_change_with<F>(
+    &self,
+    shared: &mut Shared,
+    force: bool,
+    f: F,
+  ) -> Task<AppMessage>
+  where
+    F: FnOnce(&Lithic, &Instance) -> CoreResult<String> + Send + 'static,
+  {
+    if shared.is_running(&self.id) && !force {
       return shared.toasts.warning(t("worlds-busy"));
     }
     let lithic = shared.lithic.clone();
@@ -426,6 +471,7 @@ impl State {
     self.updates = None;
     Task::batch([
       load_mods(shared, &self.id),
+      settings::load(shared, &self.id),
       browse::refresh_installed(&self.browse, shared),
     ])
   }
@@ -940,6 +986,52 @@ impl State {
 
       Message::WorldsLoaded(result) => self.worlds = Some(result),
       Message::RefreshWorlds => return self.load_worlds(shared),
+      Message::EditWorld(file_name) => {
+        self.world_form = self.world(&file_name).and_then(worlds::Form::from);
+      },
+      Message::WorldName(value) => {
+        if let Some(form) = &mut self.world_form {
+          form.name = value;
+          form.dirty = true;
+          form.error = None;
+        }
+      },
+      Message::WorldSeed(value) => {
+        if let Some(form) = &mut self.world_form {
+          form.seed = value;
+          form.dirty = true;
+          form.error = None;
+        }
+      },
+      Message::SaveWorld => {
+        let Some(form) = self.world_form.as_ref() else {
+          return Task::none();
+        };
+        let (name, seed) = match form.parse() {
+          Ok(parsed) => parsed,
+          Err(error) => {
+            if let Some(form) = &mut self.world_form {
+              form.error = Some(error);
+            }
+            return Task::none();
+          },
+        };
+        if form.saving {
+          return Task::none();
+        }
+        if shared.is_running(&self.id) {
+          self.confirm = Some(Confirm::ForceWorldEdit { name });
+          return Task::none();
+        }
+        if let Some(form) = &mut self.world_form {
+          form.saving = true;
+        }
+        return self.save_world(shared, false, name, seed);
+      },
+      Message::CancelWorldEdit => self.world_form = None,
+      Message::ModSettings(message) => {
+        return self.settings.update(message, shared, &self.id);
+      },
       Message::ImportWorld => {
         return Task::future(pick_save(t("worlds-import-title"))).and_then(
           |p| Task::done(AppMessage::Instance(Message::ImportWorldFrom(p))),
@@ -964,10 +1056,14 @@ impl State {
         self.confirm = Some(Confirm::DeleteWorld { file_name, name });
       },
       Message::WorldChanged(result) => {
+        let ok = result.is_ok();
         let toast = match result {
           Ok(done) => shared.toasts.success(done),
           Err(e) => shared.toasts.error(t("worlds-change-failed"), Some(e)),
         };
+        if ok {
+          self.world_form = None;
+        }
         return Task::batch([toast, self.load_worlds(shared)]);
       },
       Message::CopySeed(seed) => {
@@ -1048,6 +1144,24 @@ impl State {
         ))
         .and_then(|p| Task::done(AppMessage::Instance(Message::ExportTo(p))))
       },
+      Confirm::ForceWorldEdit { name } => {
+        let Some(form) = self.world_form.as_ref() else {
+          return Task::none();
+        };
+        let seed = match form.seed.trim().parse::<i32>() {
+          Ok(seed) => seed,
+          Err(_) => {
+            if let Some(form) = &mut self.world_form {
+              form.error = Some(t("worlds-seed-invalid"));
+            }
+            return Task::none();
+          },
+        };
+        if let Some(form) = &mut self.world_form {
+          form.saving = true;
+        }
+        self.save_world(shared, true, name, seed)
+      },
       Confirm::DeleteWorld { file_name, name } => {
         self.world_change(shared, move |l, i| {
           l.delete_world(i, &file_name)?;
@@ -1075,23 +1189,27 @@ impl State {
       .padding(24)
       .height(Fill);
 
-    let dialog = self.confirm.as_ref().map_or_else(
-      || {
-        self
-          .browse
-          .details(shared)
-          .filter(|_| self.tab == Tab::Browse)
-          .map(|details| {
-            (
-              details.map(Message::Browse),
-              Message::Browse(browse::Message::CloseDetails),
-            )
-          })
-      },
-      |confirm| {
-        Some((Self::confirm_view(confirm, instance), Message::CloseConfirm))
-      },
-    );
+    let dialog = if let Some(confirm) = self.confirm.as_ref() {
+      Some((Self::confirm_view(confirm, instance), Message::CloseConfirm))
+    } else if let Some(editor) = self.settings.view() {
+      Some((
+        editor.map(Message::ModSettings),
+        Message::ModSettings(settings::Message::Close),
+      ))
+    } else if let Some(form) = self.world_form.as_ref() {
+      Some((worlds::view(form), Message::CancelWorldEdit))
+    } else {
+      self
+        .browse
+        .details(shared)
+        .filter(|_| self.tab == Tab::Browse)
+        .map(|details| {
+          (
+            details.map(Message::Browse),
+            Message::Browse(browse::Message::CloseDetails),
+          )
+        })
+    };
     widget::layered(content, dialog)
   }
 
@@ -1473,12 +1591,12 @@ impl State {
         )
       },
       Some(Ok(worlds)) => {
-        scrollable(column![
-          widget::card(widget::divided(
-            worlds.iter().map(|w| world_row(w, running)),
-          ))
-          .padding(0)
-        ])
+        scrollable(
+          column(worlds.iter().map(|world| {
+            widget::card(world_row(world, running)).padding(0).into()
+          }))
+          .spacing(12),
+        )
         .height(Fill)
         .into()
       },
@@ -1779,6 +1897,16 @@ impl State {
           500.0,
         )
       },
+      Confirm::ForceWorldEdit { name } => {
+        widget::confirm(
+          t("worlds-force-title"),
+          t1("worlds-force-body", "name", name.clone()),
+          t("worlds-force-edit"),
+          true,
+          Message::Confirmed,
+          Message::CloseConfirm,
+        )
+      },
       Confirm::DeleteWorld { file_name, name } => {
         widget::confirm(
           t1("worlds-delete-title", "name", name.clone()),
@@ -1854,6 +1982,11 @@ fn mod_row<'a>(
     ));
   }
   actions = actions
+    .push(widget::icon_button(
+      Icon::Settings,
+      t("mod-settings-edit"),
+      Some(Message::ModSettings(settings::Message::Open(id.clone()))),
+    ))
     .push(widget::icon_button(pin_icon, pin_label, pin))
     .push(widget::icon_button(
       Icon::Trash,
@@ -1942,6 +2075,13 @@ fn world_row(w: &World, running: bool) -> Element<'_, Message> {
   }
 
   let actions = row![
+    widget::icon_button(
+      Icon::Settings,
+      t("worlds-edit"),
+      w.info
+        .as_ref()
+        .map(|_| Message::EditWorld(w.file_name.clone())),
+    ),
     widget::icon_button(
       Icon::Copy,
       t("worlds-duplicate"),

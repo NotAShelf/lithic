@@ -3181,6 +3181,7 @@ dependencies = [
  "native-theme-iced",
  "opener",
  "rfd",
+ "serde_json",
  "shell-words",
  "tempfile",
  "tokio",
