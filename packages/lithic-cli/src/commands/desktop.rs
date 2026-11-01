@@ -5,7 +5,10 @@ use std::{
   path::{Path, PathBuf},
 };
 
-use ini_edit::editor::{EditOptions, Editor, SeparatorSpacing};
+use ini_edit::{
+  editor::{EditOptions, Editor, SeparatorSpacing},
+  parser::ParseOptions,
+};
 use lithic_core::fsutil;
 
 use crate::{
@@ -47,12 +50,17 @@ pub fn install(ctx: &Ctx) -> Result {
     Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
     Err(e) => return Err(Failure(e.to_string())),
   };
-  let editor = Editor::with_edit_options(&current, &EditOptions {
-    separator_spacing: SeparatorSpacing::Compact,
-  });
+  let mut editor =
+    Editor::new(&current, &ParseOptions::default(), &EditOptions {
+      separator_spacing: SeparatorSpacing::Compact,
+    })
+    .map_err(|e| Failure(e.to_string()))?;
   editor
-    .section("Default Applications")
-    .set("x-scheme-handler/vintagestorymodinstall", "lithic.desktop;");
+    .section_or_insert("Default Applications")
+    .and_then(|mut section| {
+      section.set("x-scheme-handler/vintagestorymodinstall", "lithic.desktop;")
+    })
+    .map_err(|e| Failure(e.to_string()))?;
   fsutil::write_atomic(&config, editor.finish().as_bytes())?;
   ctx
     .ui

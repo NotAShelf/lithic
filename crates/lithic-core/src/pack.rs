@@ -268,11 +268,17 @@ fn read_entry(
   name: &str,
   path: &Path,
 ) -> Result<Option<String>> {
-  let index = (0..archive.len()).find(|&i| {
-    archive
+  let mut index = None;
+  for i in 0..archive.len() {
+    let entry_name = archive
       .name_for_index(i)
-      .is_some_and(|n| n.eq_ignore_ascii_case(name))
-  });
+      .transpose()
+      .map_err(|e| Error::parse(path.display().to_string(), e))?;
+    if entry_name.is_some_and(|n| n.eq_ignore_ascii_case(name)) {
+      index = Some(i);
+      break;
+    }
+  }
   let Some(index) = index else { return Ok(None) };
   let mut entry = archive
     .by_index(index)

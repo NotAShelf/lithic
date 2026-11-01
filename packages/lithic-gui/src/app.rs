@@ -554,7 +554,7 @@ impl App {
         }
         Task::perform(
           async {
-            spawn_blocking(|| from_system().ok().map(|(theme, ..)| theme))
+            spawn_blocking(|| from_system().ok().map(|loaded| loaded.theme))
               .await
               .ok()
               .flatten()

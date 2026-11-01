@@ -121,12 +121,20 @@ pub fn read_zip(path: &Path) -> Result<ModInfo> {
   let mut archive = zip::ZipArchive::new(file)
     .map_err(|e| Error::parse(path.display().to_string(), e))?;
 
-  let index = (0..archive.len()).find(|&i| {
-    archive.name_for_index(i).is_some_and(|n| {
+  let mut index = None;
+  for i in 0..archive.len() {
+    let name = archive
+      .name_for_index(i)
+      .transpose()
+      .map_err(|e| Error::parse(path.display().to_string(), e))?;
+    if name.is_some_and(|n| {
       n.trim_start_matches("./")
         .eq_ignore_ascii_case(MODINFO_FILE)
-    })
-  });
+    }) {
+      index = Some(i);
+      break;
+    }
+  }
   let Some(index) = index else {
     return Ok(guessed(path));
   };
