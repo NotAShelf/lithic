@@ -3115,6 +3115,7 @@ version = "2.1.0"
 dependencies = [
  "lithic-cli",
  "lithic-gui",
+ "tokio",
 ]
 
 [[package]]
