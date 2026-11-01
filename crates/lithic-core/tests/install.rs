@@ -402,3 +402,191 @@ async fn a_failed_update_keeps_the_old_mod() {
     Some("1.0.0")
   );
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn game_install_contains_server_supplied_archive_names() {
+  use std::collections::BTreeMap;
+
+  use flate2::{Compression, write::GzEncoder};
+  use lithic_core::{Reporter, fsutil, game};
+
+  let (_dir, lithic, _instance, fake, base) = setup().await;
+  let mut archive =
+    tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+  let mut header = tar::Header::new_gnu();
+  header.set_size(4);
+  header.set_mode(0o755);
+  header.set_cksum();
+  archive
+    .append_data(&mut header, "vintagestory/Vintagestory", &b"game"[..])
+    .unwrap();
+  let bytes = archive.into_inner().unwrap().finish().unwrap();
+  fake
+    .lock()
+    .unwrap()
+    .files
+    .insert("game.tar.gz".into(), bytes);
+  let manifest = game::Manifest {
+    fetched_at: fsutil::now_ms(),
+    releases:   vec![game::Release {
+      version:   "1.21.5".into(),
+      artifacts: BTreeMap::from([(game::Platform::Linux, game::Artifact {
+        filename: "../escape.tar.gz".into(),
+        url:      format!("{base}/files/game.tar.gz"),
+        md5:      None,
+        size:     None,
+      })]),
+    }],
+  };
+  fsutil::write_json(&lithic.paths.game_manifest_file(), &manifest).unwrap();
+  let outside = lithic.paths.cache.join("escape.tar.gz");
+  fs::write(&outside, b"unrelated").unwrap();
+
+  let install = lithic
+    .install_game("1.21.5", &Reporter::none(), &Cancel::new())
+    .await
+    .unwrap();
+
+  assert_eq!(fs::read(&outside).unwrap(), b"unrelated");
+  assert!(install.path.join("Vintagestory").is_file());
+}
+
+#[tokio::test]
+async fn pack_import_does_not_ignore_failed_disabled_mod_restoration() {
+  let (dir, lithic, _instance, fake, base) = setup().await;
+  publish(&fake, &base, 1, "app", "1.0.0", &["1.21.5"], json!({}));
+  let pack = dir.path().join("pack.zip");
+  let mut writer = zip::ZipWriter::new(fs::File::create(&pack).unwrap());
+  writer
+    .start_file("lithic-pack.json", SimpleFileOptions::default())
+    .unwrap();
+  writer
+    .write_all(br#"{"format":1,"name":"Imported","game_version":"1.21.5","mods":[{"id":"wrong-id","moddb_id":1,"version":"1.0.0","enabled":false}]}"#)
+    .unwrap();
+  writer.finish().unwrap();
+
+  let result = lithic.import_pack(&pack, None, &opts()).await;
+
+  assert!(matches!(result, Err(Error::NotFound { .. })));
+  assert!(!lithic.paths.instance_dir("imported").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_later_backup_failure_keeps_every_old_mod_copy() {
+  use std::os::unix::fs::symlink;
+
+  let (_dir, lithic, instance, fake, base) = setup().await;
+  publish(&fake, &base, 1, "app", "1.0.0", &["1.21.5"], json!({}));
+  lithic
+    .install_mods(&instance, &[ModRef::parse("app").unwrap()], &opts())
+    .await
+    .unwrap();
+  let old_zip = instance.mods_dir().join("app-1.0.0.zip");
+  let old_bytes = fs::read(&old_zip).unwrap();
+  let duplicate = instance.disabled_mods_dir().join("duplicate");
+  fs::create_dir_all(&duplicate).unwrap();
+  fs::write(
+    duplicate.join("modinfo.json"),
+    br#"{"modid":"app","name":"ZZZ","version":"1.0.0"}"#,
+  )
+  .unwrap();
+  symlink(duplicate.join("missing"), duplicate.join("broken")).unwrap();
+  lithic
+    .update_settings(|s| s.backups.enabled = true)
+    .unwrap();
+  publish(&fake, &base, 1, "app", "1.1.0", &["1.21.5"], json!({}));
+  let updates = lithic
+    .check_updates(&instance, &Cancel::new())
+    .await
+    .unwrap();
+
+  let report = lithic
+    .update_mods(&instance, &updates, &opts())
+    .await
+    .unwrap();
+
+  assert_eq!(report.failures.len(), 1);
+  assert!(report.changes.is_empty());
+  assert_eq!(fs::read(&old_zip).unwrap(), old_bytes);
+  assert!(duplicate.join("modinfo.json").is_file());
+  assert_eq!(
+    lithic.mod_lock(&instance).unwrap().mods["app"]
+      .version
+      .as_deref(),
+    Some("1.0.0")
+  );
+}
+
+#[tokio::test]
+async fn cancellation_after_staging_removes_downloads_without_installing() {
+  use lithic_core::{Event, Reporter};
+
+  let (_dir, lithic, instance, fake, base) = setup().await;
+  publish(&fake, &base, 1, "app", "1.0.0", &["1.21.5"], json!({}));
+  let cancel = Cancel::new();
+  let reporter_cancel = cancel.clone();
+  let options = InstallOptions {
+    reporter: Reporter::new(move |event| {
+      if let Event::Log(line) = event
+        && line.starts_with("fetched ")
+      {
+        reporter_cancel.cancel();
+      }
+    }),
+    cancel,
+    ..opts()
+  };
+
+  let result = lithic
+    .install_mods(&instance, &[ModRef::parse("app").unwrap()], &options)
+    .await;
+
+  assert!(matches!(result, Err(Error::Cancelled)));
+  assert!(lithic.installed_mods(&instance).unwrap().is_empty());
+  assert_eq!(
+    fs::read_dir(lithic.paths.downloads_dir()).unwrap().count(),
+    0
+  );
+}
+
+#[tokio::test]
+async fn failed_lock_update_restores_old_mod_and_reports_no_change() {
+  use lithic_core::{Event, Reporter, Step};
+
+  let (_dir, lithic, instance, fake, base) = setup().await;
+  publish(&fake, &base, 1, "app", "1.0.0", &["1.21.5"], json!({}));
+  lithic
+    .install_mods(&instance, &[ModRef::parse("app").unwrap()], &opts())
+    .await
+    .unwrap();
+  let old_zip = instance.mods_dir().join("app-1.0.0.zip");
+  let old_bytes = fs::read(&old_zip).unwrap();
+  publish(&fake, &base, 1, "app", "1.1.0", &["1.21.5"], json!({}));
+  let updates = lithic
+    .check_updates(&instance, &Cancel::new())
+    .await
+    .unwrap();
+  let lock_file = instance.lock_file();
+  let options = InstallOptions {
+    reporter: Reporter::new(move |event| {
+      if matches!(event, Event::Step(Step::Installing)) {
+        fs::write(&lock_file, b"broken").unwrap();
+      }
+    }),
+    ..opts()
+  };
+
+  let report = lithic
+    .update_mods(&instance, &updates, &options)
+    .await
+    .unwrap();
+
+  assert_eq!(report.failures.len(), 1);
+  assert!(matches!(report.failures[0].error, Error::Corrupt { .. }));
+  assert!(report.changes.is_empty());
+  assert_eq!(fs::read(&old_zip).unwrap(), old_bytes);
+  assert!(!instance.mods_dir().join("app-1.1.0.zip").exists());
+  assert_eq!(fs::read(instance.lock_file()).unwrap(), b"broken");
+}

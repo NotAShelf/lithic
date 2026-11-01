@@ -3,7 +3,6 @@ use std::{
   fs::{self, File, OpenOptions},
   io::{ErrorKind, Write},
   path::{Path, PathBuf},
-  process,
   time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -43,30 +42,21 @@ pub fn write_atomic_with_mode(
   let parent = path.parent().unwrap_or_else(|| Path::new("."));
   fs::create_dir_all(parent).at(parent)?;
 
-  let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
-  tmp_name.push(format!(".{}.tmp", process::id()));
-  let tmp = parent.join(tmp_name);
-
-  let mut options = OpenOptions::new();
-  options.write(true).create(true).truncate(true);
+  let mut builder = tempfile::Builder::new();
+  builder.prefix(".lithic-");
   #[cfg(unix)]
-  if let Some(mode) = mode {
-    use std::os::unix::fs::OpenOptionsExt;
-    options.mode(mode);
+  {
+    use std::os::unix::fs::PermissionsExt;
+    builder.permissions(fs::Permissions::from_mode(mode.unwrap_or(0o666)));
   }
   #[cfg(not(unix))]
   let _ = mode;
 
-  let result = (|| {
-    let mut file = options.open(&tmp).at(&tmp)?;
-    file.write_all(bytes).at(&tmp)?;
-    file.sync_all().at(&tmp)?;
-    fs::rename(&tmp, path).at(path)
-  })();
-  if result.is_err() {
-    let _ = fs::remove_file(&tmp);
-  }
-  result
+  let mut tmp = builder.tempfile_in(parent).at(parent)?;
+  tmp.write_all(bytes).at(tmp.path())?;
+  tmp.as_file().sync_all().at(tmp.path())?;
+  tmp.persist(path).map_err(|e| Error::io(path, e.error))?;
+  Ok(())
 }
 
 /// Reads a TOML file. A missing file is `Ok(None)`; a file that exists but
@@ -430,6 +420,25 @@ mod tests {
     write_atomic_with_mode(&path, b"x", Some(0o600)).unwrap();
     let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn atomic_write_does_not_follow_predictable_temp_symlinks() {
+    use std::{os::unix::fs::symlink, process};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("secret");
+    let victim = dir.path().join("victim");
+    fs::write(&victim, b"untouched").unwrap();
+    let predictable = dir.path().join(format!("secret.{}.tmp", process::id()));
+    symlink(&victim, &predictable).unwrap();
+
+    write_atomic_with_mode(&path, b"private", Some(0o600)).unwrap();
+
+    assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+    assert_eq!(fs::read(&path).unwrap(), b"private");
+    assert!(!fs::symlink_metadata(&path).unwrap().is_symlink());
   }
 
   #[test]

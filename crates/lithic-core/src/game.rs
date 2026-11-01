@@ -464,7 +464,10 @@ impl Lithic {
     }
 
     reporter.step(Step::Downloading);
-    let archive = self.paths.downloads_dir().join(&artifact.filename);
+    let archive = self
+      .paths
+      .downloads_dir()
+      .join(fsutil::sanitize_file_name(&artifact.filename));
     self
       .http
       .download(&artifact.url, &archive, Download {

@@ -106,7 +106,7 @@ impl Lithic {
   }
 
   /// Reads mod details for browsing, with a TTL and stale fallback when
-  /// offline. Install/update resolution deliberately uses the uncached
+  /// offline. Install/update resolution uses the uncached
   /// `ModDb` client.
   ///
   /// # Errors
@@ -204,25 +204,7 @@ impl Lithic {
     };
     let fetched = match minor {
       None => self.moddb.mods(&moddb::Query::default()).await,
-      Some(minor) => {
-        match self.moddb.game_versions().await {
-          Ok(tags) => {
-            let game_versions = tags
-              .iter()
-              .filter(|tag| version::minor(&tag.name) == Some(minor))
-              .map(|tag| tag.tag_id)
-              .collect();
-            self
-              .moddb
-              .mods(&moddb::Query {
-                game_versions,
-                ..moddb::Query::default()
-              })
-              .await
-          },
-          Err(e) => Err(e),
-        }
-      },
+      Some(minor) => self.mods_for_minor(minor).await,
     };
     match fetched {
       Ok(mods) => {
@@ -247,6 +229,30 @@ impl Lithic {
         }
       },
     }
+  }
+
+  async fn mods_for_minor(
+    &self,
+    minor: (u64, u64),
+  ) -> Result<Vec<moddb::ModSummary>> {
+    let game_versions: Vec<i64> = self
+      .moddb
+      .game_versions()
+      .await?
+      .into_iter()
+      .filter(|tag| version::minor(&tag.name) == Some(minor))
+      .map(|tag| tag.tag_id)
+      .collect();
+    if game_versions.is_empty() {
+      return Ok(Vec::new());
+    }
+    self
+      .moddb
+      .mods(&moddb::Query {
+        game_versions,
+        ..moddb::Query::default()
+      })
+      .await
   }
 }
 

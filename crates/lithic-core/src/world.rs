@@ -13,7 +13,14 @@ use std::{
   time::UNIX_EPOCH,
 };
 
-use rusqlite::{Connection, MAIN_DB, OpenFlags};
+use rusqlite::{
+  Connection,
+  MAIN_DB,
+  OpenFlags,
+  TransactionBehavior,
+  backup::NO_PROGRESS,
+};
+use tempfile::NamedTempFile;
 
 use crate::{
   Lithic,
@@ -196,102 +203,83 @@ impl Lithic {
     seed: i32,
   ) -> Result<()> {
     let path = world_path(instance, file_name)?;
-    let conn = Connection::open(&path).map_err(|e| {
+    let corrupt = |e: rusqlite::Error| {
       Error::Corrupt {
         path:    path.clone(),
         message: e.to_string(),
       }
-    })?;
-    let row: i64 = conn
-      .query_row("SELECT rowid FROM gamedata LIMIT 1", [], |r| r.get(0))
-      .map_err(|e| {
-        Error::Corrupt {
-          path:    path.clone(),
-          message: e.to_string(),
-        }
-      })?;
-    let data: Vec<u8> = conn
-      .query_row("SELECT data FROM gamedata WHERE rowid = ?1", [row], |r| {
-        r.get(0)
+    };
+    let mut conn =
+      Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(corrupt)?;
+    let tx = conn
+      .transaction_with_behavior(TransactionBehavior::Immediate)
+      .map_err(|e| Error::io(&path, io::Error::other(e)))?;
+    let (row, data): (i64, Vec<u8>) = tx
+      .query_row("SELECT rowid, data FROM gamedata LIMIT 1", [], |r| {
+        Ok((r.get(0)?, r.get(1)?))
       })
-      .map_err(|e| {
-        Error::Corrupt {
-          path:    path.clone(),
-          message: e.to_string(),
-        }
-      })?;
-    let replacement = rewrite_save_game(data, name, seed)?;
-    conn
-      .execute(
-        "UPDATE gamedata SET data = ?1 WHERE rowid = ?2",
-        (&replacement, row),
-      )
-      .map_err(|e| Error::io(&path, io::Error::other(e.to_string())))?;
+      .map_err(corrupt)?;
+    let replacement = rewrite_save_game(&data, name, seed)?;
+    tx.execute(
+      "UPDATE gamedata SET data = ?1 WHERE rowid = ?2",
+      (&replacement, row),
+    )
+    .map_err(|e| Error::io(&path, io::Error::other(e)))?;
+    tx.commit()
+      .map_err(|e| Error::io(&path, io::Error::other(e)))?;
     Ok(())
   }
 }
 
-fn rewrite_save_game(
-  mut data: Vec<u8>,
-  name: &str,
-  seed: i32,
-) -> Result<Vec<u8>> {
-  let mut fields = Fields::new(io::Cursor::new(&data), 0);
-  let mut edits = Vec::new();
+fn rewrite_save_game(data: &[u8], name: &str, seed: i32) -> Result<Vec<u8>> {
+  let mut replacement = Vec::with_capacity(data.len());
+  let mut end = 0;
   let mut found_name = false;
   let mut found_seed = false;
-  for field in fields.by_ref() {
-    match (field.number, field.value) {
+  for field in Fields::new(io::Cursor::new(data), 0) {
+    let original = data.get(field.start..field.end).ok_or_else(|| {
+      Error::invalid("world save has a truncated protobuf field")
+    })?;
+    match (field.number, &field.value) {
       (7, Value::Varint(_)) => {
-        let mut replacement = Vec::new();
-        write_varint(7 << 3, &mut replacement);
-        write_varint(
-          u64::from_ne_bytes(i64::from(seed).to_ne_bytes()),
-          &mut replacement,
-        );
-        edits.push((field.start, field.end, replacement));
+        write_seed(seed, &mut replacement);
         found_seed = true;
       },
-      (13, Value::Skipped) => {
-        let mut replacement = Vec::new();
-        write_varint((13 << 3) | 2, &mut replacement);
-        write_varint(
-          u64::try_from(name.len())
-            .map_err(|_| Error::invalid("world name is too large"))?,
-          &mut replacement,
-        );
-        replacement.extend_from_slice(name.as_bytes());
-        edits.push((field.start, field.end, replacement));
+      (13, Value::Skipped | Value::Bytes(_)) => {
+        write_name(name, &mut replacement)?;
         found_name = true;
       },
-      _ => {},
+      _ => replacement.extend_from_slice(original),
     }
+    end = field.end;
   }
-  if fields.position() != data.len() {
-    return Err(Error::invalid("world save has a truncated protobuf field"));
+  if end != data.len() {
+    return Err(Error::invalid("world save has a malformed protobuf field"));
   }
-  let mut append = Vec::new();
   if !found_name {
-    write_varint((13 << 3) | 2, &mut append);
-    write_varint(
-      u64::try_from(name.len())
-        .map_err(|_| Error::invalid("world name is too large"))?,
-      &mut append,
-    );
-    append.extend_from_slice(name.as_bytes());
+    write_name(name, &mut replacement)?;
   }
   if !found_seed {
-    write_varint(7 << 3, &mut append);
-    write_varint(
-      u64::from_ne_bytes(i64::from(seed).to_ne_bytes()),
-      &mut append,
-    );
+    write_seed(seed, &mut replacement);
   }
-  for (start, end, replacement) in edits.into_iter().rev() {
-    data.splice(start..end, replacement);
-  }
-  data.extend_from_slice(&append);
-  Ok(data)
+  Ok(replacement)
+}
+
+fn write_name(name: &str, out: &mut Vec<u8>) -> Result<()> {
+  write_varint((13 << 3) | 2, out);
+  write_varint(
+    u64::try_from(name.len())
+      .map_err(|_| Error::invalid("world name is too large"))?,
+    out,
+  );
+  out.extend_from_slice(name.as_bytes());
+  Ok(())
+}
+
+fn write_seed(seed: i32, out: &mut Vec<u8>) {
+  write_varint(7 << 3, out);
+  write_varint(u64::from_ne_bytes(i64::from(seed).to_ne_bytes()), out);
 }
 
 fn write_varint(mut value: u64, out: &mut Vec<u8>) {
@@ -327,11 +315,15 @@ fn world_path(instance: &Instance, file_name: &str) -> Result<PathBuf> {
   let name = Path::new(file_name);
   let plain = name.file_name() == Some(name.as_os_str());
   let path = instance.saves_dir().join(name);
-  if plain && is_save(&path) {
-    Ok(path)
-  } else {
-    Err(Error::not_found(Kind::World, file_name))
+  if !plain || !is_save(&path) {
+    return Err(Error::not_found(Kind::World, file_name));
   }
+  let root = fs::canonicalize(instance.saves_dir()).at(instance.saves_dir())?;
+  let resolved = fs::canonicalize(&path).at(&path)?;
+  if resolved.parent() != Some(root.as_path()) {
+    return Err(Error::not_found(Kind::World, file_name));
+  }
+  Ok(path)
 }
 
 fn copy_into_saves(
@@ -343,7 +335,22 @@ fn copy_into_saves(
   fs::create_dir_all(&dir).at(&dir)?;
   let file = |stem: &str| dir.join(format!("{stem}.{SAVE_EXTENSION}"));
   let target = file(&unique_name(stem, |s| file(s).exists()));
-  fs::copy(source, &target).at(source)?;
+  let temporary = NamedTempFile::new_in(&dir).at(&dir)?;
+  let connection =
+    Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)
+      .map_err(|e| {
+        Error::Corrupt {
+          path:    source.to_path_buf(),
+          message: e.to_string(),
+        }
+      })?;
+  connection
+    .backup(MAIN_DB, temporary.path(), NO_PROGRESS)
+    .map_err(|e| Error::io(source, io::Error::other(e)))?;
+  temporary.as_file().sync_all().at(temporary.path())?;
+  temporary
+    .persist_noclobber(&target)
+    .map_err(|e| Error::io(&target, e.error))?;
   Ok(target)
 }
 
@@ -448,8 +455,16 @@ impl<R: Read + Seek> Fields<R> {
     }
   }
 
-  const fn position(&self) -> usize {
-    self.position
+  fn bytes(&mut self) -> Option<Value> {
+    let len = self.varint()?;
+    if len > self.max_bytes {
+      return self.skip(len);
+    }
+    let len = usize::try_from(len).ok()?;
+    let mut bytes = vec![0; len];
+    self.reader.read_exact(&mut bytes).ok()?;
+    self.position = self.position.checked_add(len)?;
+    Some(Value::Bytes(bytes))
   }
 
   fn varint(&mut self) -> Option<u64> {
@@ -458,6 +473,9 @@ impl<R: Read + Seek> Fields<R> {
       let mut byte = [0];
       self.reader.read_exact(&mut byte).ok()?;
       self.position = self.position.checked_add(1)?;
+      if shift == 63 && byte[0] > 1 {
+        return None;
+      }
       value |= u64::from(byte[0] & 0x7F) << shift;
       if byte[0] & 0x80 == 0 {
         return Some(value);
@@ -481,21 +499,13 @@ impl<R: Read + Seek> Iterator for Fields<R> {
   fn next(&mut self) -> Option<Self::Item> {
     let start = self.position;
     let key = self.varint()?;
+    if !(1..(1 << 29)).contains(&(key >> 3)) {
+      return None;
+    }
     let value = match key & 7 {
       0 => Value::Varint(self.varint()?),
       1 => self.skip(8)?,
-      2 => {
-        let len = self.varint()?;
-        if len > self.max_bytes {
-          self.skip(len)?
-        } else {
-          let len = usize::try_from(len).ok()?;
-          let mut bytes = vec![0; len];
-          self.reader.read_exact(&mut bytes).ok()?;
-          self.position = self.position.checked_add(len)?;
-          Value::Bytes(bytes)
-        }
-      },
+      2 => self.bytes()?,
       5 => self.skip(4)?,
       _ => return None,
     };
@@ -515,6 +525,7 @@ impl<R: Read + Seek> Iterator for Fields<R> {
 )]
 mod tests {
   use std::io::Cursor;
+  #[cfg(unix)] use std::os::unix::fs::symlink;
 
   use super::*;
   use crate::{Paths, instance::NewInstance};
@@ -654,6 +665,34 @@ mod tests {
     assert_eq!(info.name, "After");
     assert_eq!(info.seed, Some(-9));
     assert_eq!(info.playstyle.as_deref(), Some("exploration"));
+    let conn = Connection::open(path).unwrap();
+    let stored: Vec<u8> = conn
+      .query_row("SELECT data FROM gamedata", [], |r| r.get(0))
+      .unwrap();
+    assert_eq!(stored, record("After", -9));
+  }
+
+  #[test]
+  fn malformed_records_are_not_overwritten() {
+    let (_d, l, i) = setup();
+    fs::create_dir_all(i.saves_dir()).unwrap();
+    let malformed: &[&[u8]] =
+      &[&[0x38], &[0x6A], &[0x6A, 2, b'X'], &[0x09], &[0x00], &[
+        0x38, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 2,
+      ]];
+    for (index, suffix) in malformed.iter().enumerate() {
+      let file_name = format!("malformed-{index}.vcdbs");
+      let path = i.saves_dir().join(&file_name);
+      let mut original = record("Original", 1);
+      original.extend_from_slice(suffix);
+      save(&path, &original);
+      assert!(l.update_world(&i, &file_name, "Changed", 2).is_err());
+      let conn = Connection::open(path).unwrap();
+      let stored: Vec<u8> = conn
+        .query_row("SELECT data FROM gamedata", [], |r| r.get(0))
+        .unwrap();
+      assert_eq!(stored, original, "case {index}");
+    }
   }
 
   #[test]
@@ -665,6 +704,49 @@ mod tests {
     assert_eq!(worlds.len(), 1);
     assert!(worlds[0].info.is_none());
     assert_eq!(worlds[0].display_name(), "broken");
+  }
+
+  #[test]
+  fn importing_a_wal_world_preserves_committed_changes() {
+    let (d, l, i) = setup();
+    let source = d.path().join("live.vcdbs");
+    let conn = Connection::open(&source).unwrap();
+    conn
+      .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+      .unwrap();
+    save(&source, &record("Initial", 1));
+    let current = record("Latest", 9);
+    conn
+      .execute("UPDATE gamedata SET data = ?1", [&current])
+      .unwrap();
+
+    let imported = l.import_world(&i, &source).unwrap();
+    let snapshot = Connection::open(imported).unwrap();
+    let stored: Vec<u8> = snapshot
+      .query_row("SELECT data FROM gamedata", [], |r| r.get(0))
+      .unwrap();
+    assert_eq!(stored, current);
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn symlinked_worlds_cannot_modify_external_saves() {
+    let (d, l, i) = setup();
+    let outside = d.path().join("outside.vcdbs");
+    let original = record("External", 1);
+    save(&outside, &original);
+    fs::create_dir_all(i.saves_dir()).unwrap();
+    let linked = i.saves_dir().join("linked.vcdbs");
+    symlink(&outside, &linked).unwrap();
+    assert!(l.update_world(&i, "linked.vcdbs", "Changed", 9).is_err());
+    assert!(l.duplicate_world(&i, "linked.vcdbs").is_err());
+    assert!(l.delete_world(&i, "linked.vcdbs").is_err());
+    let conn = Connection::open(outside).unwrap();
+    let stored: Vec<u8> = conn
+      .query_row("SELECT data FROM gamedata", [], |r| r.get(0))
+      .unwrap();
+    assert_eq!(stored, original);
+    assert!(linked.is_symlink());
   }
 
   #[test]

@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::{
+  Lithic,
   error::{Error, IoContext, Kind, Result},
   fsutil,
   instance::Instance,
@@ -27,12 +28,10 @@ pub struct ModConfig {
   pub modified_ms: Option<i64>,
 }
 
-impl crate::Lithic {
+impl Lithic {
   /// Lists files below an instance's mod configuration directory.
   ///
-  /// Configuration formats vary by mod. JSON files get structured editing in
-  /// the GUI; every other file is exposed as text so no configuration is
-  /// hidden just because its format is unfamiliar.
+  /// Files are returned in relative-path order. Symbolic links are excluded.
   ///
   /// # Errors
   /// Returns an I/O error if the configuration directory cannot be read.
@@ -129,7 +128,12 @@ fn config_path(instance: &Instance, relative: &Path) -> Result<PathBuf> {
   if !valid || !path.is_file() {
     return Err(Error::not_found(Kind::Mod, relative.display().to_string()));
   }
-  Ok(path)
+  let root = fs::canonicalize(&root).at(&root)?;
+  let resolved = fs::canonicalize(&path).at(&path)?;
+  if !resolved.starts_with(root) {
+    return Err(Error::not_found(Kind::Mod, relative.display().to_string()));
+  }
+  Ok(resolved)
 }
 
 fn is_json(path: &Path) -> bool {
@@ -145,6 +149,7 @@ fn is_json(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
   use std::fs;
+  #[cfg(unix)] use std::os::unix::fs::symlink;
 
   use super::*;
   use crate::{Lithic, Paths, instance::NewInstance};
@@ -208,5 +213,37 @@ mod tests {
         .read_mod_config(&instance, Path::new("../settings.json"))
         .is_err()
     );
+  }
+  #[cfg(unix)]
+  #[test]
+  fn refuses_symlinks_outside_mod_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let lithic = Lithic::new(Paths::rooted(dir.path())).unwrap();
+    let instance = lithic
+      .create_instance(NewInstance {
+        name: "configs".into(),
+        ..Default::default()
+      })
+      .unwrap();
+    let root = instance.data_dir().join("ModConfig");
+    fs::create_dir_all(&root).unwrap();
+    let outside = dir.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    let external = outside.join("settings.ini");
+    fs::write(&external, "original=true\n").unwrap();
+    symlink(&external, root.join("file.ini")).unwrap();
+    symlink(&outside, root.join("directory")).unwrap();
+
+    assert!(lithic.mod_configs(&instance).unwrap().is_empty());
+    for relative in ["file.ini", "directory/settings.ini"] {
+      let relative = Path::new(relative);
+      assert!(lithic.read_mod_config(&instance, relative).is_err());
+      assert!(
+        lithic
+          .write_mod_config(&instance, relative, "changed")
+          .is_err()
+      );
+    }
+    assert_eq!(fs::read_to_string(&external).unwrap(), "original=true\n");
   }
 }

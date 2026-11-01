@@ -48,7 +48,7 @@ impl fmt::Display for AuthError {
 
 impl error::Error for AuthError {}
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct LoginResponse {
   pub uid:              String,
   pub playername:       String,
@@ -57,6 +57,12 @@ pub struct LoginResponse {
   pub mptoken:          String,
   pub entitlements:     String,
   pub has_game_server:  bool,
+}
+
+impl fmt::Debug for LoginResponse {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str("LoginResponse { .. }")
+  }
 }
 
 /// Pass `twofa` as `Some((prelogintoken, code))` on the second step.
@@ -226,6 +232,20 @@ mod tests {
   fn parse(json: &str) -> Result<LoginResponse, AuthError> {
     let value: Value = serde_json::from_str(json).unwrap();
     interpret(value.as_object().unwrap())
+  }
+
+  #[test]
+  fn login_debug_does_not_expose_credentials() {
+    let response = LoginResponse {
+      sessionkey: "private-key".into(),
+      sessionsignature: "private-signature".into(),
+      mptoken: "private-token".into(),
+      ..LoginResponse::default()
+    };
+    let debug = format!("{response:?}");
+    assert!(!debug.contains("private-key"));
+    assert!(!debug.contains("private-signature"));
+    assert!(!debug.contains("private-token"));
   }
 
   #[test]

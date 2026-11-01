@@ -114,3 +114,47 @@ async fn browsing_cache_expires_refreshes_and_invalidates_deleted_mods() {
   );
   server.abort();
 }
+
+#[tokio::test]
+async fn unknown_game_minor_does_not_fall_back_to_all_mods() {
+  let dir = tempfile::tempdir().unwrap();
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let base = format!("http://{}", listener.local_addr().unwrap());
+  let server = tokio::spawn(async move {
+    loop {
+      let (mut socket, _) = listener.accept().await.unwrap();
+      let mut request = Vec::new();
+      let mut buffer = [0; 1024];
+      while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+        let count = socket.read(&mut buffer).await.unwrap();
+        if count == 0 {
+          return;
+        }
+        request.extend_from_slice(&buffer[..count]);
+      }
+      let body = json!({
+        "statuscode": "200",
+        "gameversions": [{"tagid": 1, "name": "1.21.5"}],
+        "mods": [{"modid": 42, "name": "Incompatible"}]
+      })
+      .to_string();
+      let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: \
+         close\r\n\r\n{body}",
+        body.len()
+      );
+      socket.write_all(response.as_bytes()).await.unwrap();
+    }
+  });
+  let mut lithic = Lithic::new(Paths::rooted(dir.path())).unwrap();
+  lithic.moddb = ModDb::with_base(lithic.http.clone(), base);
+
+  let index = lithic
+    .mod_index_for(Some((1, 99)), Freshness::Refresh)
+    .await
+    .unwrap();
+
+  server.abort();
+  assert!(index.mods.is_empty());
+  assert!(index.refresh_error.is_none());
+}

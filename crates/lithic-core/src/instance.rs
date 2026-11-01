@@ -318,6 +318,7 @@ impl Lithic {
     }
     let root = self.paths.instances_dir();
     fs::create_dir_all(&root).at(&root)?;
+    let _lock = fsutil::FileLock::acquire(&root.join(INSTANCE_FILE))?;
 
     let id = if let Some(id) = new.id {
       if !valid_id(&id) {
@@ -334,11 +335,7 @@ impl Lithic {
       }
       id
     } else {
-      let base = match fsutil::slugify(&name) {
-        s if s.is_empty() => "instance".to_string(),
-        s => s,
-      };
-      fsutil::unique_name(&base, |c| root.join(c).exists())
+      available_id(&root, &name)
     };
 
     let data_dir = new.data_dir.map(expand_home);
@@ -365,7 +362,7 @@ impl Lithic {
       },
     };
 
-    fs::create_dir_all(&dir).at(&dir)?;
+    fs::create_dir(&dir).at(&dir)?;
     let result = (|| {
       let mods = instance.mods_dir();
       fs::create_dir_all(&mods).at(&mods)?;
@@ -510,7 +507,10 @@ impl Lithic {
   ) -> Result<()> {
     self.update_instance(id, |i| {
       i.stats.last_played_at = Some(ended_ms.max(started_ms));
-      i.stats.play_time_ms += (ended_ms - started_ms).max(0);
+      i.stats.play_time_ms = i
+        .stats
+        .play_time_ms
+        .saturating_add(ended_ms.saturating_sub(started_ms).max(0));
       Ok(())
     })
   }
@@ -559,6 +559,24 @@ pub fn valid_id(id: &str) -> bool {
     && !id.starts_with('.')
 }
 
+fn available_id(root: &Path, name: &str) -> String {
+  let mut base = fsutil::slugify(name);
+  if base.is_empty() {
+    base.push_str("instance");
+  }
+  base.truncate(64);
+  if !root.join(&base).exists() {
+    return base;
+  }
+  (2..=u64::MAX)
+    .map(|n| {
+      let suffix = format!("-{n}");
+      format!("{}{}", &base[..base.len().min(64 - suffix.len())], suffix)
+    })
+    .find(|id| !root.join(id).exists())
+    .unwrap_or(base)
+}
+
 fn normalize(path: &Path) -> PathBuf {
   fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
@@ -597,6 +615,29 @@ mod tests {
     assert_eq!(b.id, "my-pack-2");
     assert!(a.mods_dir().is_dir());
     assert_eq!(l.list_instances().unwrap().instances.len(), 2);
+  }
+
+  #[test]
+  fn long_names_produce_loadable_unique_instances() {
+    let (_dir, lithic) = lithic();
+    let name = "a".repeat(100);
+    let first = lithic
+      .create_instance(NewInstance {
+        name: name.clone(),
+        ..Default::default()
+      })
+      .unwrap();
+    let second = lithic
+      .create_instance(NewInstance {
+        name: name.clone(),
+        ..Default::default()
+      })
+      .unwrap();
+
+    assert_eq!(first.id, "a".repeat(64));
+    assert_eq!(second.id, format!("{}-2", "a".repeat(62)));
+    assert_eq!(lithic.instance(&first.id).unwrap().name, name);
+    assert_eq!(lithic.instance(&second.id).unwrap().name, name);
   }
 
   #[test]
@@ -834,5 +875,25 @@ mod tests {
         assert!(!copy.data_dir().join(excluded).exists());
       }
     }
+  }
+
+  #[test]
+  fn playtime_saturates_instead_of_wrapping() {
+    let (_dir, lithic) = lithic();
+    let instance = lithic
+      .create_instance(NewInstance {
+        name: "overflow".into(),
+        ..Default::default()
+      })
+      .unwrap();
+
+    lithic
+      .record_play_session(&instance.id, i64::MIN, i64::MAX)
+      .unwrap();
+    lithic.record_play_session(&instance.id, 0, 1).unwrap();
+
+    let stats = lithic.instance(&instance.id).unwrap().stats;
+    assert_eq!(stats.play_time_ms, i64::MAX);
+    assert_eq!(stats.last_played_at, Some(1));
   }
 }

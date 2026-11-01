@@ -10,29 +10,38 @@ homepage.workspace     = true
 repository.workspace   = true
 
 [dependencies]
-dirs           = { workspace = true }
-flate2         = { workspace = true }
-futures        = { workspace = true }
-html2text      = { workspace = true }
-keyring        = { workspace = true, optional = true }
+dirs = { workspace = true }
+flate2 = { workspace = true }
+futures = { workspace = true }
+html2text = { workspace = true }
+keyring = { workspace = true, optional = true }
 lenient_semver = { workspace = true }
-md-5           = { workspace = true }
-reqwest        = { workspace = true }
-rusqlite       = { workspace = true }
-semver         = { workspace = true }
-serde          = { workspace = true }
-serde_json     = { workspace = true }
-serde_json5    = { workspace = true }
-shell-words    = { workspace = true }
-tar            = { workspace = true }
-thiserror      = { workspace = true }
-tokio          = { workspace = true }
-toml           = { workspace = true }
-tracing        = { workspace = true }
-zip            = { workspace = true }
+md-5 = { workspace = true }
+reqwest = { workspace = true, features = [ "json", "default-tls" ] }
+rusqlite = { workspace = true, features = [ "backup", "blob", "bundled" ] }
+semver = { workspace = true }
+serde = { workspace = true, features = [ "derive" ] }
+serde_json = { workspace = true }
+serde_json5 = { workspace = true }
+shell-words = { workspace = true }
+tar = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = [
+  "fs",
+  "rt-multi-thread",
+  "macros",
+  "io-util",
+  "process",
+  "sync",
+  "time",
+] }
+toml = { workspace = true, features = [ "preserve_order" ] }
+tracing = { workspace = true }
+zip = { workspace = true, features = [ "deflate" ] }
 
 [dev-dependencies]
-tempfile = { workspace = true }
+tokio = { workspace = true, features = [ "net" ] }
 
 [features]
 # Store account session secrets in the OS keyring (Secret Service on Linux and

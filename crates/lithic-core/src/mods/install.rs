@@ -137,6 +137,66 @@ struct StageContext<'a> {
   opts:      &'a InstallOptions,
 }
 
+struct DisplacedMod {
+  original: PathBuf,
+  backup:   Option<tempfile::TempDir>,
+}
+
+impl DisplacedMod {
+  fn new(original: &Path) -> Result<Self> {
+    let parent = original.parent().unwrap_or_else(|| Path::new("."));
+    let backup = tempfile::Builder::new()
+      .prefix(".lithic-replaced-")
+      .tempdir_in(parent)
+      .map_err(|error| Error::io(parent, error))?;
+    fs::rename(original, backup.path().join("mod"))
+      .map_err(|error| Error::io(original, error))?;
+    Ok(Self {
+      original: original.to_path_buf(),
+      backup:   Some(backup),
+    })
+  }
+
+  fn commit(mut self) {
+    drop(self.backup.take());
+  }
+}
+
+impl Drop for DisplacedMod {
+  fn drop(&mut self) {
+    if let Some(backup) = self.backup.take()
+      && let Err(error) = fs::rename(backup.path().join("mod"), &self.original)
+    {
+      let recovery = backup.keep();
+      tracing::error!(
+        "could not restore {}: {error}; original retained in {}",
+        self.original.display(),
+        recovery.display()
+      );
+    }
+  }
+}
+
+fn replace_mod_files(
+  dir: &Path,
+  staged: &Staged,
+  old: &[&InstalledMod],
+) -> Result<(PathBuf, Vec<DisplacedMod>)> {
+  let incoming = tempfile::Builder::new()
+    .prefix(".lithic-incoming-")
+    .tempdir_in(dir)
+    .map_err(|error| Error::io(dir, error))?;
+  let path = incoming.path().join("mod");
+  fsutil::move_path(&staged.path, &path)?;
+  let displaced = old
+    .iter()
+    .map(|m| DisplacedMod::new(&m.path))
+    .collect::<Result<Vec<_>>>()?;
+  let dest = free_path(dir, &fsutil::file_name_string(&staged.path));
+  fs::rename(&path, &dest).map_err(|error| Error::io(&dest, error))?;
+  Ok((dest, displaced))
+}
+
 impl Lithic {
   /// # Errors
   /// Returns an error if the instance is busy, its settings cannot be read, or
@@ -297,11 +357,12 @@ impl Lithic {
       .await;
     let result = match result {
       Ok((staged, mut report)) => {
-        opts.cancel.check()?;
-        opts.reporter.step(Step::Installing);
-        self
-          .apply(instance, &installed, staged, &mut report)
-          .map(|()| report)
+        opts.cancel.check().and_then(|()| {
+          opts.reporter.step(Step::Installing);
+          self
+            .apply(instance, &installed, staged, &mut report)
+            .map(|()| report)
+        })
       },
       Err(e) => Err(e),
     };
@@ -540,10 +601,8 @@ impl Lithic {
     Ok(())
   }
 
-  /// Replaces one mod. The new file is moved next to the old one under a
-  /// temporary name before anything is deleted, so a failure never leaves
-  /// the instance without the mod. The lock is updated right away, so it
-  /// matches the disk even if a later mod fails.
+  /// Keeps old copies available for rollback until the replacement and its
+  /// lock entry have both been written.
   fn apply_one(
     &self,
     instance: &Instance,
@@ -562,39 +621,13 @@ impl Lithic {
     } else {
       instance.mods_dir()
     };
-    let file_name = fsutil::file_name_string(&s.path);
-    let incoming = dir.join(format!(".{file_name}.incoming"));
-    fsutil::move_path(&s.path, &incoming)?;
-
-    let replaced = (|| {
+    if backups {
       for m in &old {
-        if backups {
-          self.backup_mod(instance, m)?;
-        }
-        fsutil::remove_path(&m.path)?;
+        self.backup_mod(instance, m)?;
       }
-      Ok(())
-    })();
-    if let Err(e) = replaced {
-      let _ = fsutil::remove_path(&incoming);
-      return Err(e);
     }
-    let dest = free_path(&dir, &file_name);
-    fs::rename(&incoming, &dest).map_err(|e| Error::io(&dest, e))?;
-
+    let (dest, displaced) = replace_mod_files(&dir, s, &old)?;
     let version = s.release.version.clone().unwrap_or_default();
-    report.changes.push(Change {
-      mod_id: s.mod_id.clone(),
-      name:   if s.name.is_empty() {
-        s.info.name.clone()
-      } else {
-        s.name.clone()
-      },
-      from:   old.first().map(|m| m.info.version.clone()),
-      to:     version.clone(),
-      file:   fsutil::file_name_string(&dest),
-      reason: s.reason.clone(),
-    });
 
     let new = LockEntry {
       file:         Some(fsutil::file_name_string(&dest)),
@@ -605,7 +638,7 @@ impl Lithic {
       dependency:   matches!(s.reason, Reason::Dependency { .. }),
       installed_at: Some(now_ms()),
     };
-    Self::update_mod_lock(instance, |lock| {
+    let result = Self::update_mod_lock(instance, |lock| {
       let entry = lock.mods.entry(s.mod_id.clone()).or_default();
       let was_explicit = entry.file.is_some() && !entry.dependency;
       let pin = if s.pin.is_some() {
@@ -619,6 +652,29 @@ impl Lithic {
         ..new
       };
       Ok(())
-    })
+    });
+    if let Err(error) = result {
+      if let Err(cleanup) = fsutil::remove_path(&dest) {
+        tracing::error!(
+          "could not remove failed replacement {}: {cleanup}",
+          dest.display()
+        );
+      }
+      return Err(error);
+    }
+    displaced.into_iter().for_each(DisplacedMod::commit);
+    report.changes.push(Change {
+      mod_id: s.mod_id.clone(),
+      name:   if s.name.is_empty() {
+        s.info.name.clone()
+      } else {
+        s.name.clone()
+      },
+      from:   old.first().map(|m| m.info.version.clone()),
+      to:     s.release.version.clone().unwrap_or_default(),
+      file:   fsutil::file_name_string(&dest),
+      reason: s.reason.clone(),
+    });
+    Ok(())
   }
 }

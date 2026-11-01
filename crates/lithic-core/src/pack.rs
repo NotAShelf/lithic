@@ -230,13 +230,11 @@ impl Lithic {
         self.install_mods(&instance, &refs, &opts).await?
       };
 
-      for m in manifest
+      manifest
         .mods
         .iter()
         .filter(|m| !m.enabled && m.file.is_none())
-      {
-        let _ = self.set_mod_enabled(&instance, &m.id, false);
-      }
+        .try_for_each(|m| self.set_mod_enabled(&instance, &m.id, false))?;
       Ok::<_, Error>((install, bundled))
     }
     .await;
