@@ -8,6 +8,7 @@ pub mod http;
 pub mod instance;
 pub mod launch;
 pub mod migrate;
+pub mod modconfig;
 pub mod moddb;
 pub mod modinfo;
 pub mod mods;

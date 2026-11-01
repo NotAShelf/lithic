@@ -8,7 +8,7 @@ use std::{
   cmp::Reverse,
   ffi::OsStr,
   fs,
-  io::{Read, Seek, SeekFrom},
+  io::{self, Read, Seek, SeekFrom},
   path::{Path, PathBuf},
   time::UNIX_EPOCH,
 };
@@ -180,6 +180,132 @@ impl Lithic {
     }
     Ok(())
   }
+
+  /// Updates the world's display name and seed in its save record.
+  ///
+  /// The rest of the protobuf record is retained byte-for-byte, including
+  /// fields Lithic does not know about.
+  ///
+  /// # Errors
+  /// Returns an error if the world is missing, corrupt, or cannot be written.
+  pub fn update_world(
+    &self,
+    instance: &Instance,
+    file_name: &str,
+    name: &str,
+    seed: i32,
+  ) -> Result<()> {
+    let path = world_path(instance, file_name)?;
+    let conn = Connection::open(&path).map_err(|e| {
+      Error::Corrupt {
+        path:    path.clone(),
+        message: e.to_string(),
+      }
+    })?;
+    let row: i64 = conn
+      .query_row("SELECT rowid FROM gamedata LIMIT 1", [], |r| r.get(0))
+      .map_err(|e| {
+        Error::Corrupt {
+          path:    path.clone(),
+          message: e.to_string(),
+        }
+      })?;
+    let data: Vec<u8> = conn
+      .query_row("SELECT data FROM gamedata WHERE rowid = ?1", [row], |r| {
+        r.get(0)
+      })
+      .map_err(|e| {
+        Error::Corrupt {
+          path:    path.clone(),
+          message: e.to_string(),
+        }
+      })?;
+    let replacement = rewrite_save_game(data, name, seed)?;
+    conn
+      .execute(
+        "UPDATE gamedata SET data = ?1 WHERE rowid = ?2",
+        (&replacement, row),
+      )
+      .map_err(|e| Error::io(&path, io::Error::other(e.to_string())))?;
+    Ok(())
+  }
+}
+
+fn rewrite_save_game(
+  mut data: Vec<u8>,
+  name: &str,
+  seed: i32,
+) -> Result<Vec<u8>> {
+  let mut fields = Fields::new(io::Cursor::new(&data), 0);
+  let mut edits = Vec::new();
+  let mut found_name = false;
+  let mut found_seed = false;
+  for field in fields.by_ref() {
+    match (field.number, field.value) {
+      (7, Value::Varint(_)) => {
+        let mut replacement = Vec::new();
+        write_varint(7 << 3, &mut replacement);
+        write_varint(
+          u64::from_ne_bytes(i64::from(seed).to_ne_bytes()),
+          &mut replacement,
+        );
+        edits.push((field.start, field.end, replacement));
+        found_seed = true;
+      },
+      (13, Value::Skipped) => {
+        let mut replacement = Vec::new();
+        write_varint((13 << 3) | 2, &mut replacement);
+        write_varint(
+          u64::try_from(name.len())
+            .map_err(|_| Error::invalid("world name is too large"))?,
+          &mut replacement,
+        );
+        replacement.extend_from_slice(name.as_bytes());
+        edits.push((field.start, field.end, replacement));
+        found_name = true;
+      },
+      _ => {},
+    }
+  }
+  if fields.position() != data.len() {
+    return Err(Error::invalid("world save has a truncated protobuf field"));
+  }
+  let mut append = Vec::new();
+  if !found_name {
+    write_varint((13 << 3) | 2, &mut append);
+    write_varint(
+      u64::try_from(name.len())
+        .map_err(|_| Error::invalid("world name is too large"))?,
+      &mut append,
+    );
+    append.extend_from_slice(name.as_bytes());
+  }
+  if !found_seed {
+    write_varint(7 << 3, &mut append);
+    write_varint(
+      u64::from_ne_bytes(i64::from(seed).to_ne_bytes()),
+      &mut append,
+    );
+  }
+  for (start, end, replacement) in edits.into_iter().rev() {
+    data.splice(start..end, replacement);
+  }
+  data.extend_from_slice(&append);
+  Ok(data)
+}
+
+fn write_varint(mut value: u64, out: &mut Vec<u8>) {
+  loop {
+    let mut byte = (value & 0x7F) as u8;
+    value >>= 7;
+    if value != 0 {
+      byte |= 0x80;
+    }
+    out.push(byte);
+    if value == 0 {
+      return;
+    }
+  }
 }
 
 fn is_save(path: &Path) -> bool {
@@ -275,8 +401,8 @@ fn parse_save_game(record: impl Read + Seek) -> WorldInfo {
     Some(String::from_utf8_lossy(&b).into_owned()).filter(|s| !s.is_empty())
   };
   let mut info = WorldInfo::default();
-  for (number, value) in Fields(record) {
-    match (number, value) {
+  for field in Fields::new(record, MAX_TEXT) {
+    match (field.number, field.value) {
       (7, Value::Varint(v)) => {
         // int32 is sign-extended to 64 bits on the wire.
         info.seed = i32::try_from(i64::from_ne_bytes(v.to_ne_bytes())).ok();
@@ -300,14 +426,38 @@ enum Value {
   Skipped,
 }
 
-struct Fields<R>(R);
+struct Field {
+  number: u64,
+  value:  Value,
+  start:  usize,
+  end:    usize,
+}
+
+struct Fields<R> {
+  reader:    R,
+  max_bytes: u64,
+  position:  usize,
+}
 
 impl<R: Read + Seek> Fields<R> {
+  const fn new(reader: R, max_bytes: u64) -> Self {
+    Self {
+      reader,
+      max_bytes,
+      position: 0,
+    }
+  }
+
+  const fn position(&self) -> usize {
+    self.position
+  }
+
   fn varint(&mut self) -> Option<u64> {
     let mut value = 0u64;
     for shift in (0..64).step_by(7) {
       let mut byte = [0];
-      self.0.read_exact(&mut byte).ok()?;
+      self.reader.read_exact(&mut byte).ok()?;
+      self.position = self.position.checked_add(1)?;
       value |= u64::from(byte[0] & 0x7F) << shift;
       if byte[0] & 0x80 == 0 {
         return Some(value);
@@ -318,33 +468,43 @@ impl<R: Read + Seek> Fields<R> {
 
   fn skip(&mut self, len: u64) -> Option<Value> {
     let len = i64::try_from(len).ok()?;
-    self.0.seek(SeekFrom::Current(len)).ok()?;
+    let bytes = usize::try_from(len).ok()?;
+    self.reader.seek(SeekFrom::Current(len)).ok()?;
+    self.position = self.position.checked_add(bytes)?;
     Some(Value::Skipped)
   }
 }
 
 impl<R: Read + Seek> Iterator for Fields<R> {
-  type Item = (u64, Value);
+  type Item = Field;
 
   fn next(&mut self) -> Option<Self::Item> {
+    let start = self.position;
     let key = self.varint()?;
     let value = match key & 7 {
       0 => Value::Varint(self.varint()?),
       1 => self.skip(8)?,
       2 => {
         let len = self.varint()?;
-        if len > MAX_TEXT {
+        if len > self.max_bytes {
           self.skip(len)?
         } else {
-          let mut bytes = vec![0; usize::try_from(len).ok()?];
-          self.0.read_exact(&mut bytes).ok()?;
+          let len = usize::try_from(len).ok()?;
+          let mut bytes = vec![0; len];
+          self.reader.read_exact(&mut bytes).ok()?;
+          self.position = self.position.checked_add(len)?;
           Value::Bytes(bytes)
         }
       },
       5 => self.skip(4)?,
       _ => return None,
     };
-    Some((key >> 3, value))
+    Some(Field {
+      number: key >> 3,
+      value,
+      start,
+      end: self.position,
+    })
   }
 }
 
@@ -479,6 +639,21 @@ mod tests {
     assert!(!copy.exists());
     assert!(!i.saves_dir().join("Valhalla-2.vcdbs-journal").exists());
     assert_eq!(l.worlds(&i).unwrap().len(), 1);
+  }
+
+  #[test]
+  fn updates_name_and_seed_without_dropping_unknown_fields() {
+    let (_d, l, i) = setup();
+    fs::create_dir_all(i.saves_dir()).unwrap();
+    let path = i.saves_dir().join("edit.vcdbs");
+    save(&path, &record("Before", 1));
+
+    l.update_world(&i, "edit.vcdbs", "After", -9).unwrap();
+    let world = l.worlds(&i).unwrap().remove(0);
+    let info = world.info.unwrap();
+    assert_eq!(info.name, "After");
+    assert_eq!(info.seed, Some(-9));
+    assert_eq!(info.playstyle.as_deref(), Some("exploration"));
   }
 
   #[test]
