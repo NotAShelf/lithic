@@ -1,4 +1,5 @@
 use std::{
+  borrow::Cow,
   collections::HashMap,
   env,
   fmt::{self, Display, Formatter},
@@ -146,11 +147,11 @@ impl Ui {
     }
   }
 
-  pub fn paint(&self, text: &str, sgr: &str) -> String {
+  pub fn paint<'a>(&self, text: &'a str, sgr: &str) -> Cow<'a, str> {
     if matches!(self.color, ColorChoice::Always) {
-      format!("\x1b[{sgr}m{text}\x1b[0m")
+      Cow::Owned(format!("\x1b[{sgr}m{text}\x1b[0m"))
     } else {
-      text.to_string()
+      Cow::Borrowed(text)
     }
   }
 

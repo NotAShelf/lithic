@@ -10,7 +10,7 @@ use lithic_core::{
 };
 use serde::Serialize;
 
-use super::{resolve_game_version, warn_if_not_installed};
+use super::common::{resolve_game_version, warn_if_not_installed};
 use crate::{
   Ctx,
   args::{
@@ -293,6 +293,7 @@ async fn create(ctx: &Ctx, args: InstanceCreateArgs) -> Result {
     Some(v) => Some(resolve_game_version(ctx, v).await?),
     None => None,
   };
+  let select = args.select || ctx.lithic.settings()?.active_instance.is_none();
   let instance = ctx.lithic.create_instance(NewInstance {
     name:         args.name,
     id:           args.id,
@@ -302,11 +303,15 @@ async fn create(ctx: &Ctx, args: InstanceCreateArgs) -> Result {
     data_dir:     args.data_dir,
     mods_dir:     args.mods_dir,
   })?;
-  if args.select || ctx.lithic.settings()?.active_instance.is_none() {
+  if select {
     ctx.lithic.set_active_instance(Some(&instance.id))?;
   }
   if ctx.ui.json {
-    return Ui::print_json(&view(ctx, &instance, Some(&instance.id)));
+    return Ui::print_json(&view(
+      ctx,
+      &instance,
+      select.then_some(instance.id.as_str()),
+    ));
   }
   ctx.ui.success(format!(
     "created instance `{}` in {}",

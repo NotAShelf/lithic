@@ -1,12 +1,17 @@
-use std::env;
+use std::{env, path::Path};
 
 use comfy_table::Cell;
-use lithic_core::{fsutil, mods::InstallOptions, pack::ExportOptions};
+use lithic_core::{
+  fsutil,
+  mods::InstallOptions,
+  pack::{ExportOptions, ImportResult},
+};
 
+use super::common::warn_if_not_installed;
 use crate::{
   Ctx,
   args::PackCommand,
-  ui::{Result, Ui},
+  ui::{Result, Ui, fail},
 };
 
 #[expect(clippy::print_stdout, reason = "pack metadata is CLI output")]
@@ -52,32 +57,7 @@ pub async fn run(ctx: &Ctx, cmd: PackCommand) -> Result {
       Ok(())
     },
     PackCommand::Import { file, name } => {
-      let progress = ctx.ui.progress();
-      let result = ctx
-        .lithic
-        .import_pack(&file, name.as_deref(), &InstallOptions {
-          reporter: progress.reporter.clone(),
-          ..InstallOptions::default()
-        })
-        .await;
-      drop(progress);
-      let imported = result?;
-      for f in &imported.install.failures {
-        ctx
-          .ui
-          .warn(format!("{} could not be installed: {}", f.mod_id, f.error));
-      }
-      ctx.ui.success(format!(
-        "created instance `{}` with {} mods from the ModDB and {} from the \
-         pack",
-        imported.instance.id,
-        imported.install.changes.len(),
-        imported.bundled
-      ));
-      if let Some(v) = &imported.instance.game_version {
-        super::warn_if_not_installed(ctx, v);
-      }
-      Ok(())
+      import(ctx, &file, name.as_deref()).await
     },
     PackCommand::Show { file } => {
       let manifest = ctx.lithic.read_pack(&file)?;
@@ -113,5 +93,90 @@ pub async fn run(ctx: &Ctx, cmd: PackCommand) -> Result {
       Ui::print_table(&table);
       Ok(())
     },
+  }
+}
+
+async fn import(ctx: &Ctx, file: &Path, name: Option<&str>) -> Result {
+  let progress = ctx.ui.progress();
+  let result = ctx
+    .lithic
+    .import_pack(file, name, &InstallOptions {
+      reporter: progress.reporter.clone(),
+      ..InstallOptions::default()
+    })
+    .await;
+  drop(progress);
+  let imported = result?;
+  print_import(ctx, &imported)
+}
+
+fn print_import(ctx: &Ctx, imported: &ImportResult) -> Result {
+  for failure in &imported.install.failures {
+    ctx.ui.error(format!(
+      "{} could not be installed: {}",
+      failure.mod_id, failure.error
+    ));
+  }
+  ctx.ui.success(format!(
+    "created instance `{}` with {} mods from the ModDB and {} from the pack",
+    imported.instance.id,
+    imported.install.changes.len(),
+    imported.bundled
+  ));
+  if let Some(version) = &imported.instance.game_version {
+    warn_if_not_installed(ctx, version);
+  }
+  if !imported.install.is_success() {
+    return fail(format!(
+      "instance `{}` was created, but {} mod(s) could not be installed",
+      imported.instance.id,
+      imported.install.failures.len()
+    ));
+  }
+  Ok(())
+}
+
+#[cfg(test)]
+#[expect(
+  clippy::unwrap_used,
+  reason = "test setup and assertions intentionally fail on error"
+)]
+mod tests {
+  use clap::Parser;
+  use lithic_core::{Error, Lithic, Paths, instance::NewInstance, mods};
+
+  use super::*;
+  use crate::args::Cli;
+
+  #[test]
+  fn partial_import_is_an_error_without_hiding_the_created_instance() {
+    let root = tempfile::tempdir().unwrap();
+    let lithic = Lithic::new(Paths::rooted(root.path())).unwrap();
+    let instance = lithic
+      .create_instance(NewInstance {
+        name: "Imported".into(),
+        ..NewInstance::default()
+      })
+      .unwrap();
+    let cli =
+      Cli::try_parse_from(["lithic", "pack", "import", "pack.zip"]).unwrap();
+    let ctx = Ctx {
+      lithic,
+      ui: Ui::new(&cli.global, toml::Table::new()),
+      instance: None,
+    };
+    let mut imported = ImportResult {
+      instance,
+      install: mods::Report::default(),
+      bundled: 0,
+    };
+    assert!(print_import(&ctx, &imported).is_ok());
+    imported.install.failures.push(mods::Failure {
+      mod_id:    "missing".into(),
+      needed_by: None,
+      error:     Error::invalid("download failed"),
+    });
+    assert!(print_import(&ctx, &imported).is_err());
+    assert!(ctx.lithic.instance(&imported.instance.id).is_ok());
   }
 }

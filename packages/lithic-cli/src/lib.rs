@@ -99,6 +99,13 @@ impl Ctx {
       }
     })
   }
+
+  pub fn optional_instance(&self) -> Result<Option<Instance>> {
+    if let Some(id) = self.instance.as_deref() {
+      return self.instance(Some(id)).map(Some);
+    }
+    self.lithic.active_instance().map_err(Into::into)
+  }
 }
 
 async fn dispatch(cli: Cli) -> ExitCode {

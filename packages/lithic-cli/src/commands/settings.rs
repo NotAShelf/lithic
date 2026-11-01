@@ -2,7 +2,13 @@ use std::{collections::BTreeMap, path::PathBuf, result::Result as StdResult};
 
 use clap::ValueEnum;
 use comfy_table::Cell;
-use lithic_core::{Settings, instance::InstanceSort, paths::expand_home};
+use lithic_core::{
+  Error,
+  Settings,
+  fsutil,
+  instance::InstanceSort,
+  paths::expand_home,
+};
 use toml::Value;
 
 use crate::{
@@ -92,25 +98,18 @@ pub fn run(ctx: &Ctx, cmd: SettingsCommand) -> Result {
     },
     SettingsCommand::Set { key, value } => {
       check_key(&key)?;
-      let mut error = None;
-      ctx.lithic.update_settings(|s| {
-        if let Err(e) = set(s, &key, Some(&value)) {
-          error = Some(e);
-        }
+      fsutil::update_toml(&ctx.lithic.paths.settings_file(), |s| {
+        set(s, &key, Some(&value)).map_err(Error::invalid)
       })?;
-      if let Some(e) = error {
-        fail(e)
-      } else {
-        ctx
-          .ui
-          .success(format!("{key} = {}", get(&ctx.lithic.settings()?, &key)));
-        Ok(())
-      }
+      ctx
+        .ui
+        .success(format!("{key} = {}", get(&ctx.lithic.settings()?, &key)));
+      Ok(())
     },
     SettingsCommand::Unset { key } => {
       check_key(&key)?;
-      ctx.lithic.update_settings(|s| {
-        let _ = set(s, &key, None);
+      fsutil::update_toml(&ctx.lithic.paths.settings_file(), |s| {
+        set(s, &key, None).map_err(Error::invalid)
       })?;
       ctx.ui.success(format!(
         "{key} reset to {}",

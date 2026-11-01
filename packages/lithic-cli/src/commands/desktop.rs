@@ -27,25 +27,37 @@ pub fn install(ctx: &Ctx) -> Result {
   let exe = env::current_exe().map_err(|e| Failure(e.to_string()))?;
   let program = window_binary(&exe)?;
 
-  let applications = env::var_os("XDG_DATA_HOME")
-    .filter(|v| !v.is_empty())
-    .map(PathBuf::from)
-    .or_else(|| {
-      env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))
-    })
-    .ok_or_else(|| Failure("cannot find your home directory".to_string()))?
-    .join("applications");
+  let applications =
+    xdg_dir("XDG_DATA_HOME", ".local/share")?.join("applications");
   let path = applications.join("lithic.desktop");
-  fsutil::write_atomic(&path, entry(&program).as_bytes())?;
-  ctx.ui.success(format!("wrote {}", path.display()));
 
-  let config = env::var_os("XDG_CONFIG_HOME")
-    .filter(|v| !v.is_empty())
+  let config = xdg_dir("XDG_CONFIG_HOME", ".config")?.join("mimeapps.list");
+  let contents = mimeapps(&config)?;
+  let desktop = entry(&program)?;
+  fsutil::write_atomic(&path, desktop.as_bytes())?;
+  ctx.ui.success(format!("wrote {}", path.display()));
+  fsutil::write_atomic(&config, contents.as_bytes())?;
+  ctx
+    .ui
+    .success("install buttons on mods.vintagestory.at now open lithic");
+  Ok(())
+}
+
+fn xdg_dir(variable: &str, fallback: &str) -> Result<PathBuf> {
+  env::var_os(variable)
     .map(PathBuf::from)
-    .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-    .ok_or_else(|| Failure("cannot find your home directory".to_string()))?
-    .join("mimeapps.list");
-  let current = match fs::read_to_string(&config) {
+    .filter(|path| path.is_absolute())
+    .or_else(|| {
+      env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|home| home.join(fallback))
+    })
+    .ok_or_else(|| Failure("cannot find your home directory".to_string()))
+}
+
+fn mimeapps(config: &Path) -> Result<String> {
+  let current = match fs::read_to_string(config) {
     Ok(contents) => contents,
     Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
     Err(e) => return Err(Failure(e.to_string())),
@@ -61,11 +73,7 @@ pub fn install(ctx: &Ctx) -> Result {
       section.set("x-scheme-handler/vintagestorymodinstall", "lithic.desktop;")
     })
     .map_err(|e| Failure(e.to_string()))?;
-  fsutil::write_atomic(&config, editor.finish().as_bytes())?;
-  ctx
-    .ui
-    .success("install buttons on mods.vintagestory.at now open lithic");
-  Ok(())
+  Ok(editor.finish())
 }
 
 /// The binary that opens the window. The standalone CLI cannot handle links,
@@ -73,7 +81,7 @@ pub fn install(ctx: &Ctx) -> Result {
 fn window_binary(exe: &Path) -> Result<PathBuf> {
   let stem = exe
     .file_stem()
-    .map(|s| s.to_string_lossy().into_owned())
+    .map(|s| s.to_string_lossy())
     .unwrap_or_default();
   if stem == "lithic" || stem.ends_with("gui") {
     return Ok(exe.to_path_buf());
@@ -95,43 +103,81 @@ fn window_binary(exe: &Path) -> Result<PathBuf> {
 
 /// The template with `Exec` pointing at `program`, quoted as the desktop
 /// entry specification requires.
-fn entry(program: &Path) -> String {
-  let path = program.to_string_lossy();
-  let quoted = if path
-    .chars()
-    .any(|c| c.is_whitespace() || "\"'\\`$".contains(c))
-  {
-    let escaped: String = path
-      .chars()
-      .flat_map(|c| {
-        match c {
-          '"' | '`' | '$' | '\\' => vec!['\\', c],
-          c => vec![c],
-        }
-      })
-      .collect();
-    format!("\"{escaped}\"")
-  } else {
-    path.into_owned()
-  };
-  TEMPLATE.replace("Exec=lithic %u", &format!("Exec={quoted} %u"))
+fn entry(program: &Path) -> Result<String> {
+  let path = program.to_str().ok_or_else(|| {
+    Failure("the executable path is not valid UTF-8".to_string())
+  })?;
+  let mut quoted = String::from("\"");
+  for c in path.chars() {
+    match c {
+      '\\' => quoted.push_str(r"\\\\"),
+      '"' | '`' | '$' => {
+        quoted.push_str(r"\\");
+        quoted.push(c);
+      },
+      '%' => quoted.push_str("%%"),
+      '\n' | '\r' | '\t' => quoted.extend(c.escape_default()),
+      '=' => return fail("desktop executable paths cannot contain `=`"),
+      c if c.is_control() => {
+        return fail(
+          "desktop executable paths cannot contain control characters",
+        );
+      },
+      c => quoted.push(c),
+    }
+  }
+  quoted.push('"');
+  Ok(TEMPLATE.replace("Exec=lithic %u", &format!("Exec={quoted} %u")))
 }
 
 #[cfg(test)]
+#[expect(
+  clippy::unwrap_used,
+  reason = "test setup and assertions intentionally fail on error"
+)]
 mod tests {
   use super::*;
 
   #[test]
-  fn exec_line_is_quoted_when_needed() {
+  fn exec_paths_escape_desktop_syntax() {
+    for (path, command) in [
+      ("/usr/bin/lithic", r#""/usr/bin/lithic" %u"#),
+      ("/opt/my apps/lithic", r#""/opt/my apps/lithic" %u"#),
+      ("/opt/a;b&c/lithic", r#""/opt/a;b&c/lithic" %u"#),
+      ("/opt/100%/lithic", r#""/opt/100%%/lithic" %u"#),
+      ("/opt/a\\b/lithic", r#""/opt/a\\\\b/lithic" %u"#),
+      ("/opt/a\"$`/lithic", r#""/opt/a\\"\\$\\`/lithic" %u"#),
+      ("/opt/a\nb/lithic", r#""/opt/a\nb/lithic" %u"#),
+    ] {
+      let desktop = entry(Path::new(path)).unwrap();
+      assert!(
+        desktop
+          .lines()
+          .any(|line| line == format!("Exec={command}"))
+      );
+    }
+    assert!(entry(Path::new("/opt/a=b/lithic")).is_err());
+    assert!(entry(Path::new("/opt/a\u{1}b/lithic")).is_err());
+  }
+
+  #[test]
+  fn mime_registration_preserves_other_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mimeapps.list");
+    fs::write(
+      &path,
+      "[Default Applications]\ntext/plain=editor.desktop;\nx-scheme-handler/\
+       vintagestorymodinstall=old.desktop;\n\n[Added \
+       Associations]\ntext/plain=editor.desktop;\n",
+    )
+    .unwrap();
+    let updated = mimeapps(&path).unwrap();
+    assert!(updated.contains("text/plain=editor.desktop;"));
+    assert!(updated.contains("[Added Associations]"));
     assert!(
-      entry(Path::new("/usr/bin/lithic")).contains("Exec=/usr/bin/lithic %u")
+      updated
+        .contains("x-scheme-handler/vintagestorymodinstall=lithic.desktop;")
     );
-    assert!(
-      entry(Path::new("/opt/my apps/lithic"))
-        .contains("Exec=\"/opt/my apps/lithic\" %u")
-    );
-    assert!(
-      TEMPLATE.contains("MimeType=x-scheme-handler/vintagestorymodinstall;")
-    );
+    assert!(!updated.contains("old.desktop"));
   }
 }

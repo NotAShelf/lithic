@@ -7,7 +7,7 @@ use lithic_core::{
   game::{Platform, find_executable},
 };
 
-use super::resolve_game_version;
+use super::common::resolve_game_version;
 use crate::{
   Ctx,
   args::{GameCommand, PlatformArg},

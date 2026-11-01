@@ -8,6 +8,7 @@ use lithic_core::{
   version,
 };
 
+use super::common::resolve_game_version;
 use crate::{
   Ctx,
   args::{InfoArgs, SearchArgs, SortArg},
@@ -20,8 +21,8 @@ pub async fn search(ctx: &Ctx, args: SearchArgs) -> Result {
     None
   } else {
     match args.game {
-      Some(v) => Some(super::resolve_game_version(ctx, &v).await?),
-      None => ctx.instance(None).ok().and_then(|i| i.game_version),
+      Some(v) => Some(resolve_game_version(ctx, &v).await?),
+      None => ctx.optional_instance()?.and_then(|i| i.game_version),
     }
   };
 
@@ -36,7 +37,7 @@ pub async fn search(ctx: &Ctx, args: SearchArgs) -> Result {
         .game_versions()
         .await?
         .into_iter()
-        .filter(|t| minor.is_some() && version::minor(&t.name) == minor)
+        .filter(|t| minor.is_some_and(|m| version::minor(&t.name) == Some(m)))
         .map(|t| t.tag_id)
         .collect()
     } else {
@@ -188,7 +189,7 @@ pub async fn info(ctx: &Ctx, args: InfoArgs) -> Result {
       Ui::print_json(&details)
     };
   }
-  let instance = ctx.instance(None).ok();
+  let instance = ctx.optional_instance()?;
   let settings = ctx.lithic.settings()?;
 
   let mut table = ctx.ui.table();
@@ -226,10 +227,12 @@ pub async fn info(ctx: &Ctx, args: InfoArgs) -> Result {
   ] {
     row(label, url.clone().unwrap_or_default());
   }
-  for shot in &details.screenshots {
-    if let Some(url) = &shot.url {
-      row("Screenshot", url.clone());
-    }
+  for url in details
+    .screenshots
+    .iter()
+    .filter_map(|shot| shot.url.as_ref())
+  {
+    row("Screenshot", url.clone());
   }
   if let Some(instance) = &instance {
     let target = Target {
@@ -320,13 +323,27 @@ const fn freshness(refresh: bool) -> Freshness {
 
 /// `1.21.0, 1.21.1, 1.21.2` becomes `1.21.0 to 1.21.2`.
 fn summarize_tags(tags: &[String]) -> String {
-  let mut sorted: Vec<&String> = tags.iter().collect();
-  sorted.sort_by(|a, b| version::compare(a, b));
-  match sorted.as_slice() {
-    [] => String::new(),
-    [one] => (*one).clone(),
-    [first, .., last] => format!("{first} to {last}"),
+  let Some((first, rest)) = tags.split_first() else {
+    return String::new();
+  };
+  if rest.is_empty() {
+    return first.clone();
   }
+  let (first, last) = rest.iter().fold((first, first), |(first, last), tag| {
+    (
+      if version::compare(tag, first).is_lt() {
+        tag
+      } else {
+        first
+      },
+      if version::compare(tag, last).is_gt() {
+        tag
+      } else {
+        last
+      },
+    )
+  });
+  format!("{first} to {last}")
 }
 
 #[cfg(test)]
