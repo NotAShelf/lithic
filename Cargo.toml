@@ -4,7 +4,7 @@ resolver        = "3"
 default-members = [ "packages/lithic" ]
 
 [workspace.package]
-version      = "2.1.0"
+version      = "2.2.0"
 edition      = "2024"
 rust-version = "1.97.1"
 license      = "MPL-2.0"
@@ -15,11 +15,11 @@ repository   = "https://github.com/NotAShelf/lithic"
 
 [workspace.dependencies]
 # Workspace components
-lithic-cli    = { path = "packages/lithic-cli", version = "2.1.0" }
-lithic-core   = { path = "crates/lithic-core", version = "2.1.0" }
-lithic-gui    = { path = "packages/lithic-gui", version = "2.1.0" }
-lithic-icons  = { path = "crates/lithic-icons", version = "2.1.0" }
-lithic-locale = { path = "crates/lithic-locale", version = "2.1.0" }
+lithic-cli    = { path = "packages/lithic-cli", version = "2.2.0" }
+lithic-core   = { path = "crates/lithic-core", version = "2.2.0" }
+lithic-gui    = { path = "packages/lithic-gui", version = "2.2.0" }
+lithic-icons  = { path = "crates/lithic-icons", version = "2.2.0" }
+lithic-locale = { path = "crates/lithic-locale", version = "2.2.0" }
 
 pound              = { version = "0.6.1", features = [ "derive", "std", "help", "color" ] }
 caress             = "0.3.0"

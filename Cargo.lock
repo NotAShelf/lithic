@@ -3012,7 +3012,7 @@ checksum = "92daf443525c4cce67b150400bc2316076100ce0b3686209eb8cf3c31612e6f0"
 
 [[package]]
 name = "lithic"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "lithic-cli",
  "lithic-gui",
@@ -3021,7 +3021,7 @@ dependencies = [
 
 [[package]]
 name = "lithic-cli"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "caress",
  "climax",
@@ -3044,7 +3044,7 @@ dependencies = [
 
 [[package]]
 name = "lithic-core"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "dirs 7.0.0",
  "flate2",
@@ -3071,7 +3071,7 @@ dependencies = [
 
 [[package]]
 name = "lithic-gui"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "futures",
  "htmd",
@@ -3095,14 +3095,14 @@ dependencies = [
 
 [[package]]
 name = "lithic-icons"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "iced",
 ]
 
 [[package]]
 name = "lithic-locale"
-version = "2.1.0"
+version = "2.2.0"
 dependencies = [
  "fluent",
  "unic-langid",
