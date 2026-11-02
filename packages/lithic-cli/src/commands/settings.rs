@@ -1,6 +1,5 @@
 use std::{collections::BTreeMap, path::PathBuf, result::Result as StdResult};
 
-use clap::ValueEnum;
 use comfy_table::Cell;
 use lithic_core::{
   Error,
@@ -9,6 +8,7 @@ use lithic_core::{
   instance::InstanceSort,
   paths::expand_home,
 };
+use pound::FromArg;
 use toml::Value;
 
 use crate::{
@@ -153,7 +153,7 @@ pub fn run(ctx: &Ctx, cmd: SettingsCommand) -> Result {
       Ui::print_table(&table);
       Ok(())
     },
-    SettingsCommand::Table(cmd) => table(ctx, cmd),
+    SettingsCommand::Table { command: cmd } => table(ctx, cmd),
   }
 }
 
@@ -278,7 +278,9 @@ fn set(
     "gui.instance_sort" => {
       s.gui.instance_sort = value
         .map(|v| {
-          InstanceSortArg::from_str(v.trim(), true).map(InstanceSortArg::core)
+          InstanceSortArg::from_arg(v.trim())
+            .map_err(|e| e.msg)
+            .map(InstanceSortArg::core)
         })
         .transpose()?
         .unwrap_or(d.gui.instance_sort);

@@ -142,8 +142,8 @@ fn print_import(ctx: &Ctx, imported: &ImportResult) -> Result {
   reason = "test setup and assertions intentionally fail on error"
 )]
 mod tests {
-  use clap::Parser;
   use lithic_core::{Error, Lithic, Paths, instance::NewInstance, mods};
+  use pound::Parse;
 
   use super::*;
   use crate::args::Cli;
@@ -158,8 +158,7 @@ mod tests {
         ..NewInstance::default()
       })
       .unwrap();
-    let cli =
-      Cli::try_parse_from(["lithic", "pack", "import", "pack.zip"]).unwrap();
+    let cli = Cli::try_parse_from(["pack", "import", "pack.zip"]).unwrap();
     let ctx = Ctx {
       lithic,
       ui: Ui::new(&cli.global, toml::Table::new()),

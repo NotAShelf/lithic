@@ -6,13 +6,14 @@ mod ui;
 use std::{
   env,
   ffi::OsString,
-  io::{stderr, stdout},
+  io::{Write, stderr, stdout},
   process::ExitCode,
+  result,
 };
 
 use args::{Cli, Command, Global};
-use clap::{CommandFactory, Parser};
 use lithic_core::{Error, Instance, Lithic};
+use pound::{Parse, Term};
 use tokio::runtime::Builder;
 use tracing_subscriber::EnvFilter;
 use ui::{Result, Ui};
@@ -34,15 +35,32 @@ where
   I: IntoIterator<Item = T>,
   T: Into<OsString> + Clone,
 {
-  let cli = match Cli::try_parse_from(args) {
+  caress::handle(Cli::SPEC);
+  let words = match args
+    .into_iter()
+    .skip(1)
+    .map(|arg| arg.into().into_string())
+    .collect::<result::Result<Vec<_>, _>>()
+  {
+    Ok(words) => words,
+    Err(arg) => {
+      eprintln!(
+        "error: argument is not valid UTF-8: {}",
+        arg.to_string_lossy()
+      );
+      return ExitCode::from(2);
+    },
+  };
+  let cli = match Cli::try_parse_from(words.iter().map(String::as_str)) {
     Ok(cli) => cli,
     Err(e) => {
-      let _ = e.print();
-      return if e.use_stderr() {
-        ExitCode::from(2)
-      } else {
-        ExitCode::SUCCESS
-      };
+      let report = e.render(Term::plain());
+      if e.is_exit() {
+        let _ = stdout().write_all(report.as_bytes());
+        return ExitCode::SUCCESS;
+      }
+      let _ = stderr().write_all(report.as_bytes());
+      return ExitCode::from(2);
     },
   };
   init_logging(&cli.global);
@@ -110,8 +128,7 @@ impl Ctx {
 
 async fn dispatch(cli: Cli) -> ExitCode {
   if let Command::Completions { shell } = cli.command {
-    let mut cmd = Cli::command();
-    clap_complete::generate(shell, &mut cmd, "lithic", &mut stdout());
+    let _ = stdout().write_all(shell.script("lithic").as_bytes());
     return ExitCode::SUCCESS;
   }
 

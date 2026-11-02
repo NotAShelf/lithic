@@ -21,8 +21,9 @@ lithic-gui    = { path = "packages/lithic-gui", version = "2.1.0" }
 lithic-icons  = { path = "crates/lithic-icons", version = "2.1.0" }
 lithic-locale = { path = "crates/lithic-locale", version = "2.1.0" }
 
-clap               = "4.6.7"
-clap_complete      = "4.6.11"
+pound              = { version = "0.6.1", features = [ "derive", "std", "help", "color" ] }
+caress             = "0.3.0"
+climax             = { version = "0.0.1", default-features = false, features = [ "pound" ] }
 comfy-table        = "8.0.1"
 dirs               = "7.0.0"
 flate2             = "1.1.10"
@@ -46,7 +47,7 @@ serde_json5        = "0.2.1"
 shell-words        = "1.1.1"
 tar                = "0.4.46"
 tempfile           = "3.27.0"
-thiserror          = "2.0.21"
+misstep            = "0.4.1"
 tokio              = "1.54.1"
 toml               = "1.1.8"
 tracing            = "0.1.44"

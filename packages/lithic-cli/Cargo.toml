@@ -10,13 +10,14 @@ homepage.workspace     = true
 repository.workspace   = true
 
 [dependencies]
-clap               = { workspace = true, features = [ "color", "suggestions", "derive" ] }
-clap_complete      = { workspace = true }
+caress             = { workspace = true }
+climax             = { workspace = true }
 comfy-table        = { workspace = true }
 indicatif          = { workspace = true, features = [ "tokio" ] }
 ini-edit           = { workspace = true }
 jiff               = { workspace = true }
 lithic-core        = { workspace = true }
+pound              = { workspace = true }
 rpassword          = { workspace = true }
 serde              = { workspace = true, features = [ "derive" ] }
 serde_json         = { workspace = true }

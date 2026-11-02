@@ -21,10 +21,10 @@ use crate::{
 
 pub async fn run(ctx: &Ctx, cmd: ModsCommand) -> Result {
   match cmd {
-    ModsCommand::List(args) => list(ctx, &args),
-    ModsCommand::Install(args) => install(ctx, args).await,
-    ModsCommand::Update(args) => update(ctx, args).await,
-    ModsCommand::Remove(args) => remove(ctx, &args),
+    ModsCommand::List { args } => list(ctx, &args),
+    ModsCommand::Install { args } => install(ctx, args).await,
+    ModsCommand::Update { args } => update(ctx, args).await,
+    ModsCommand::Remove { args } => remove(ctx, &args),
     ModsCommand::Enable { mods } => set_enabled(ctx, &mods, true),
     ModsCommand::Disable { mods } => set_enabled(ctx, &mods, false),
     ModsCommand::Pin { id, version } => {

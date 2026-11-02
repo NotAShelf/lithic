@@ -11,8 +11,8 @@
 //! "mod_id.color" = "magenta"
 //! ```
 
-use clap::ValueEnum;
 use comfy_table::{Attribute, Cell, Color};
+use pound::{ArgValue, ValueEnum};
 use toml::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -61,10 +61,7 @@ impl CellColor {
 
   pub fn from_key(key: &str) -> Option<Self> {
     let key = key.trim().to_ascii_lowercase().replace('-', "_");
-    Self::value_variants()
-      .iter()
-      .copied()
-      .find(|c| c.key() == key)
+    Self::ALL.iter().copied().find(|c| c.key() == key)
   }
 
   const fn to_comfy(self) -> Color {
@@ -116,10 +113,7 @@ impl CellAttr {
     if key == "nohidden" {
       return Some(Self::Reset);
     }
-    Self::value_variants()
-      .iter()
-      .copied()
-      .find(|a| a.key() == key)
+    Self::ALL.iter().copied().find(|a| a.key() == key)
   }
 
   const fn to_comfy(self) -> Attribute {

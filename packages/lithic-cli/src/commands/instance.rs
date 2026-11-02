@@ -39,8 +39,8 @@ pub async fn run(ctx: &Ctx, cmd: InstanceCommand) -> Result {
       list(ctx, sort.core(), group.as_deref())
     },
     InstanceCommand::Show { id } => show(ctx, id.as_deref()),
-    InstanceCommand::Create(args) => create(ctx, args).await,
-    InstanceCommand::Adopt(args) => {
+    InstanceCommand::Create { args } => create(ctx, args).await,
+    InstanceCommand::Adopt { args } => {
       let dir = match args.dir {
         Some(dir) => paths::expand_home(dir),
         None => {
@@ -81,7 +81,7 @@ pub async fn run(ctx: &Ctx, cmd: InstanceCommand) -> Result {
       }
       Ok(())
     },
-    InstanceCommand::Edit(args) => edit(ctx, args).await,
+    InstanceCommand::Edit { args } => edit(ctx, args).await,
     InstanceCommand::Clone {
       id,
       name,
@@ -130,7 +130,7 @@ pub async fn run(ctx: &Ctx, cmd: InstanceCommand) -> Result {
       ctx.ui.success(format!("`{id}` is now selected"));
       Ok(())
     },
-    InstanceCommand::Path(args) => path(ctx, &args),
+    InstanceCommand::Path { args } => path(ctx, &args),
   }
 }
 

@@ -1,52 +1,49 @@
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use caress::Shell;
 use lithic_core::instance::InstanceSort;
+use pound::{Parse, ValueEnum};
 
 use crate::style::{CellAttr, CellColor};
 
-#[derive(Debug, Parser)]
-#[command(
-  name = "lithic",
-  version,
-  about = "Manage Vintage Story instances, game versions and mods",
-  long_about = "Manage Vintage Story instances, game versions and \
-                mods.\n\nCommands that work on mods act on the selected \
-                instance (`lithic instance select`) unless --instance names \
-                another one."
-)]
+/// Manage Vintage Story instances, game versions and mods.
+///
+/// Commands that work on mods act on the selected instance
+/// (`lithic instance select`) unless --instance names another one.
+#[derive(Debug, Parse)]
+#[pound(name = "lithic", version = env!("CARGO_PKG_VERSION"))]
 pub struct Cli {
-  #[command(flatten)]
+  #[pound(flatten)]
   pub global: Global,
 
-  #[command(subcommand)]
+  #[pound(subcommand)]
   pub command: Command,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Parse)]
 pub struct Global {
   /// Instance to act on instead of the selected one
-  #[arg(short, long, global = true, value_name = "ID")]
+  #[pound(short, long, global, value_name = "ID")]
   pub instance: Option<String>,
 
   /// Print machine-readable JSON on stdout
-  #[arg(long, global = true)]
+  #[pound(long, global)]
   pub json: bool,
 
   /// Answer yes to confirmation prompts
-  #[arg(short, long, global = true)]
+  #[pound(short, long, global)]
   pub yes: bool,
 
   /// Show more log output; repeat for more detail
-  #[arg(short, long, global = true, action = clap::ArgAction::Count)]
+  #[pound(short, long, global, count)]
   pub verbose: u8,
 
   /// Only print errors
-  #[arg(short, long, global = true, conflicts_with = "verbose")]
+  #[pound(short, long, global, conflicts_with = "verbose")]
   pub quiet: bool,
 
   /// When to use colours
-  #[arg(long, global = true, value_enum, default_value_t = ColorChoice::Auto)]
+  #[pound(long, global, default = auto)]
   pub color: ColorChoice,
 }
 
@@ -57,64 +54,101 @@ pub enum ColorChoice {
   Never,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Parse)]
 pub enum Command {
   /// Create, change and remove instances
-  #[command(subcommand, visible_alias = "i")]
-  Instance(InstanceCommand),
+  #[pound(alias = ["i"])]
+  Instance {
+    #[pound(subcommand)]
+    command: InstanceCommand,
+  },
 
   /// Manage the mods of an instance
-  #[command(subcommand, visible_alias = "m")]
-  Mods(ModsCommand),
+  #[pound(alias = ["m"])]
+  Mods {
+    #[pound(subcommand)]
+    command: ModsCommand,
+  },
 
   /// List the mods of an instance (same as `mods list`)
-  List(ModsListArgs),
+  List {
+    #[pound(flatten)]
+    args: ModsListArgs,
+  },
 
   /// Install mods (same as `mods install`)
-  Install(ModsInstallArgs),
+  Install {
+    #[pound(flatten)]
+    args: ModsInstallArgs,
+  },
 
   /// Update mods (same as `mods update`)
-  Update(ModsUpdateArgs),
+  Update {
+    #[pound(flatten)]
+    args: ModsUpdateArgs,
+  },
 
   /// Remove mods (same as `mods remove`)
-  Remove(ModsRemoveArgs),
+  Remove {
+    #[pound(flatten)]
+    args: ModsRemoveArgs,
+  },
 
   /// Search the `ModDB`
-  Search(SearchArgs),
+  Search {
+    #[pound(flatten)]
+    args: SearchArgs,
+  },
 
   /// Show a mod's details from the `ModDB`
-  Info(InfoArgs),
+  Info {
+    #[pound(flatten)]
+    args: InfoArgs,
+  },
 
   /// Install and manage game versions
-  #[command(subcommand, visible_alias = "g")]
-  Game(GameCommand),
+  #[pound(alias = ["g"])]
+  Game {
+    #[pound(subcommand)]
+    command: GameCommand,
+  },
 
   /// Start the game for an instance
-  Launch(LaunchArgs),
+  Launch {
+    #[pound(flatten)]
+    args: LaunchArgs,
+  },
 
   /// Show an instance's logs
-  Logs(LogsArgs),
+  Logs {
+    #[pound(flatten)]
+    args: LogsArgs,
+  },
 
   /// Log in to Vintage Story accounts
-  #[command(subcommand)]
-  Account(AccountCommand),
+  Account {
+    #[pound(subcommand)]
+    command: AccountCommand,
+  },
 
   /// Export and import modpacks
-  #[command(subcommand)]
-  Pack(PackCommand),
+  Pack {
+    #[pound(subcommand)]
+    command: PackCommand,
+  },
 
   /// Show and change settings
-  #[command(subcommand, visible_alias = "config")]
-  Settings(SettingsCommand),
+  #[pound(alias = ["config"])]
+  Settings {
+    #[pound(subcommand)]
+    command: SettingsCommand,
+  },
 
   /// Make install buttons on mods.vintagestory.at open lithic (Linux)
   DesktopEntry,
 
   /// Print a shell completion script
-  Completions {
-    #[arg(value_enum)]
-    shell: clap_complete::Shell,
-  },
+  Completions { shell: Shell },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -138,15 +172,15 @@ impl InstanceSortArg {
   }
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Parse)]
 pub enum InstanceCommand {
   /// List instances
-  #[command(visible_alias = "ls")]
+  #[pound(alias = ["ls"])]
   List {
-    #[arg(long, value_enum, default_value_t = InstanceSortArg::Recent)]
+    #[pound(long, default = recent)]
     sort:  InstanceSortArg,
     /// Only this group; an empty value selects ungrouped instances
-    #[arg(long)]
+    #[pound(long)]
     group: Option<String>,
   },
 
@@ -154,257 +188,301 @@ pub enum InstanceCommand {
   Show { id: Option<String> },
 
   /// Create an instance
-  Create(InstanceCreateArgs),
+  Create {
+    #[pound(flatten)]
+    args: InstanceCreateArgs,
+  },
 
   /// Turn an existing game data folder (such as the stock launcher's
   /// `VintagestoryData`) into an instance without moving it
-  Adopt(InstanceAdoptArgs),
+  Adopt {
+    #[pound(flatten)]
+    args: InstanceAdoptArgs,
+  },
 
   /// Change an instance's settings
-  Edit(InstanceEditArgs),
+  Edit {
+    #[pound(flatten)]
+    args: InstanceEditArgs,
+  },
 
   /// Copy an instance, its mods and its settings
   Clone {
     id:                    String,
     name:                  String,
     /// Copy saved worlds too
-    #[arg(long)]
+    #[pound(long)]
     with_saves:            bool,
-    #[arg(long)]
+    #[pound(long)]
     without_mods:          bool,
-    #[arg(long)]
+    #[pound(long)]
     without_game_settings: bool,
-    #[arg(long)]
+    #[pound(long)]
     without_mod_config:    bool,
-    #[arg(long)]
+    #[pound(long)]
     without_other_data:    bool,
   },
 
   /// Delete an instance and its files (external data folders are kept)
-  #[command(visible_alias = "rm")]
+  #[pound(alias = ["rm"])]
   Remove { id: String },
 
   /// Make an instance the one commands act on by default
   Select { id: String },
 
   /// Print one of an instance's folders
-  Path(InstancePathArgs),
+  Path {
+    #[pound(flatten)]
+    args: InstancePathArgs,
+  },
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Parse)]
 pub struct InstanceCreateArgs {
   pub name:     String,
   /// Folder name; derived from the name when omitted
-  #[arg(long)]
+  #[pound(long)]
   pub id:       Option<String>,
   /// Game version, such as 1.21.5 or `latest`
-  #[arg(long, value_name = "VERSION")]
+  #[pound(long, value_name = "VERSION")]
   pub game:     Option<String>,
   /// Use this data folder instead of one inside the instance
-  #[arg(long, value_name = "DIR")]
+  #[pound(long, value_name = "DIR")]
   pub data_dir: Option<PathBuf>,
   /// Also load mods from this folder and install into it
-  #[arg(long, value_name = "DIR")]
+  #[pound(long, value_name = "DIR")]
   pub mods_dir: Option<PathBuf>,
   /// Make the new instance the selected one
-  #[arg(long)]
+  #[pound(long)]
   pub select:   bool,
-  #[arg(long, default_value = "")]
+  #[pound(long, default = "")]
   pub group:    String,
-  #[arg(long, default_value = "")]
+  #[pound(long, default = "")]
   pub notes:    String,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Parse)]
 pub struct InstanceAdoptArgs {
   /// Data folder to adopt; the stock launcher's is used when omitted
   pub dir:  Option<PathBuf>,
-  #[arg(long, default_value = "Vintage Story")]
+  #[pound(long, default = "Vintage Story")]
   pub name: String,
-  #[arg(long, value_name = "VERSION")]
+  #[pound(long, value_name = "VERSION")]
   pub game: Option<String>,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Parse)]
 pub struct InstanceEditArgs {
   /// Instance to edit; defaults to the selected one
   pub id:          Option<String>,
-  #[arg(long)]
+  #[pound(long)]
   pub name:        Option<String>,
   /// Group name; empty to clear
-  #[arg(long)]
+  #[pound(long)]
   pub group:       Option<String>,
   /// Per-instance notes; empty to clear
-  #[arg(long)]
+  #[pound(long)]
   pub notes:       Option<String>,
   /// Game version, such as 1.21.5 or `latest`
-  #[arg(long, value_name = "VERSION", conflicts_with = "no_game")]
+  #[pound(long, value_name = "VERSION", conflicts_with = "no_game")]
   pub game:        Option<String>,
-  #[arg(long)]
+  #[pound(long)]
   pub no_game:     bool,
   /// Account uid or player name to launch with
-  #[arg(long, conflicts_with = "no_account")]
+  #[pound(long, conflicts_with = "no_account")]
   pub account:     Option<String>,
   /// Launch with the active account
-  #[arg(long)]
+  #[pound(long)]
   pub no_account:  bool,
-  #[arg(long, value_name = "DIR", conflicts_with = "no_mods_dir")]
+  #[pound(long, value_name = "DIR", conflicts_with = "no_mods_dir")]
   pub mods_dir:    Option<PathBuf>,
-  #[arg(long)]
+  #[pound(long)]
   pub no_mods_dir: bool,
   /// Game arguments, parsed like a shell command line; replaces the current
   /// ones
-  #[arg(long, value_name = "ARGS", allow_hyphen_values = true)]
+  #[pound(long, value_name = "ARGS", allow_hyphen_values)]
   pub args:        Option<String>,
   /// Set an environment variable for the game
-  #[arg(long, value_name = "KEY=VALUE")]
+  #[pound(long, value_name = "KEY=VALUE")]
   pub env:         Vec<String>,
   /// Remove an environment variable
-  #[arg(long, value_name = "KEY")]
+  #[pound(long, value_name = "KEY")]
   pub unset_env:   Vec<String>,
   /// Program to start the game through, such as `gamemoderun`; empty to clear
-  #[arg(long, value_name = "COMMAND", allow_hyphen_values = true)]
+  #[pound(long, value_name = "COMMAND", allow_hyphen_values)]
   pub wrapper:     Option<String>,
   /// Command before launch, parsed into arguments; empty to disable
-  #[arg(long, value_name = "COMMAND", allow_hyphen_values = true)]
+  #[pound(long, value_name = "COMMAND", allow_hyphen_values)]
   pub pre_launch:  Option<String>,
   /// Command after exit; empty to disable
-  #[arg(long, value_name = "COMMAND", allow_hyphen_values = true)]
+  #[pound(long, value_name = "COMMAND", allow_hyphen_values)]
   pub post_exit:   Option<String>,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Parse)]
 pub struct InstancePathArgs {
   pub id:   Option<String>,
-  #[arg(long, group = "which")]
+  #[pound(long, group = "which")]
   pub data: bool,
-  #[arg(long, group = "which")]
+  #[pound(long, group = "which")]
   pub mods: bool,
-  #[arg(long, group = "which")]
+  #[pound(long, group = "which")]
   pub logs: bool,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Parse)]
 pub enum ModsCommand {
   /// List installed mods
-  #[command(visible_alias = "ls")]
-  List(ModsListArgs),
+  #[pound(alias = ["ls"])]
+  List {
+    #[pound(flatten)]
+    args: ModsListArgs,
+  },
   /// Install mods from the `ModDB`
-  #[command(visible_alias = "add")]
-  Install(ModsInstallArgs),
+  #[pound(alias = ["add"])]
+  Install {
+    #[pound(flatten)]
+    args: ModsInstallArgs,
+  },
   /// Update mods, or list available updates with --check
-  Update(ModsUpdateArgs),
+  Update {
+    #[pound(flatten)]
+    args: ModsUpdateArgs,
+  },
   /// Remove mods
-  #[command(visible_alias = "rm")]
-  Remove(ModsRemoveArgs),
+  #[pound(alias = ["rm"])]
+  Remove {
+    #[pound(flatten)]
+    args: ModsRemoveArgs,
+  },
   /// Turn mods on
   Enable { mods: Vec<String> },
   /// Turn mods off without removing them
   Disable { mods: Vec<String> },
   /// Keep a mod on a version; updates skip it
   Pin {
-    #[arg(value_name = "MOD")]
+    #[pound(value_name = "MOD")]
     id:      String,
     /// Defaults to the installed version
     version: Option<String>,
   },
   /// Let updates move a mod again
   Unpin {
-    #[arg(value_name = "MOD")]
+    #[pound(value_name = "MOD")]
     id: String,
   },
   /// Report missing, outdated, duplicate and unreadable mods
   Check,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Parse)]
 pub struct ModsListArgs {
   /// Also show the file name of each mod
-  #[arg(long)]
+  #[pound(long)]
   pub files: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Parse)]
 pub struct ModsInstallArgs {
   /// Mod ids, id@version, `ModDB` links or vintagestorymodinstall:// links
-  #[arg(required = true, value_name = "MOD")]
+  #[pound(min_values = "1", value_name = "MOD")]
   pub mods:      Vec<String>,
   /// Do not install missing dependencies
-  #[arg(long)]
+  #[pound(long)]
   pub no_deps:   bool,
   /// Download again even if the version is already installed
-  #[arg(long)]
+  #[pound(long)]
   pub reinstall: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Parse)]
 pub struct ModsUpdateArgs {
   /// Only these mods; all when omitted
-  #[arg(value_name = "MOD")]
+  #[pound(value_name = "MOD")]
   pub mods:  Vec<String>,
   /// Only list what would be updated
-  #[arg(long, visible_alias = "dry-run")]
+  #[pound(long, alias = ["dry-run"])]
   pub check: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Parse)]
 pub struct ModsRemoveArgs {
-  #[arg(required = true, value_name = "MOD")]
+  #[pound(min_values = "1", value_name = "MOD")]
   pub mods:      Vec<String>,
   /// Keep dependencies that nothing else needs
-  #[arg(long)]
+  #[pound(long)]
   pub keep_deps: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Parse)]
 #[expect(
   clippy::struct_excessive_bools,
   reason = "command-line flags are independent toggles"
 )]
 pub struct SearchArgs {
   pub query:        Vec<String>,
-  #[arg(long, value_enum, default_value_t = SortArg::Relevance)]
+  #[pound(long, default = relevance)]
   pub sort:         SortArg,
-  #[arg(long, default_value_t = 25)]
+  #[pound(long, default = "25")]
   pub limit:        usize,
   /// Only mods with a release for this game version (the instance's by
   /// default when one is selected)
-  #[arg(long, value_name = "VERSION", conflicts_with = "any_version")]
+  #[pound(long, value_name = "VERSION", conflicts_with = "any_version")]
   pub game:         Option<String>,
   /// Do not filter by game version
-  #[arg(long)]
+  #[pound(long)]
   pub any_version:  bool,
   /// Fetch a fresh mod list instead of the cached one
-  #[arg(long)]
+  #[pound(long)]
   pub refresh:      bool,
   /// Search full descriptions online instead of the cached summaries
-  #[arg(long)]
+  #[pound(long)]
   pub remote:       bool,
   /// Category name from the mod listing (repeat to require multiple
   /// categories)
-  #[arg(long)]
+  #[pound(long)]
   pub category:     Vec<String>,
   /// Category ID used by the server (repeat for AND matching)
-  #[arg(long)]
+  #[pound(long)]
   pub tag_id:       Vec<i64>,
   /// Filter online by author ID
-  #[arg(long)]
+  #[pound(long)]
   pub author_id:    Option<i64>,
   /// Filter by author name
-  #[arg(long)]
+  #[pound(long)]
   pub author:       Option<String>,
-  #[arg(long)]
+  #[pound(long)]
   pub side:         Option<String>,
-  #[arg(long)]
+  #[pound(long)]
   pub kind:         Option<String>,
   /// Server ordering; preserves the server's result order
-  #[arg(long, requires = "remote", value_parser = ["asset.created", "lastreleased", "downloads", "follows", "comments", "trendingpoints"])]
+  #[pound(long, requires = remote, validate = validate_server_order)]
   pub server_order: Option<String>,
-  #[arg(long, requires = "remote")]
+  #[pound(long, requires = remote)]
   pub ascending:    bool,
   /// Bound an online discovery list; this is not pagination
-  #[arg(long, requires = "remote", value_parser = clap::value_parser!(u32).range(1..))]
+  #[pound(long, requires = remote, min = "1")]
   pub server_limit: Option<u32>,
+}
+
+fn validate_server_order(value: &str) -> Result<(), &'static str> {
+  if [
+    "asset.created",
+    "lastreleased",
+    "downloads",
+    "follows",
+    "comments",
+    "trendingpoints",
+  ]
+  .contains(&value)
+  {
+    Ok(())
+  } else {
+    Err(
+      "expected asset.created, lastreleased, downloads, follows, comments, or \
+       trendingpoints",
+    )
+  }
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -417,39 +495,39 @@ pub enum SortArg {
   Name,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Parse)]
 #[expect(
   clippy::struct_excessive_bools,
   reason = "command-line flags are independent toggles"
 )]
 pub struct InfoArgs {
-  #[arg(value_name = "MOD")]
+  #[pound(value_name = "MOD")]
   pub id:        String,
   /// List every release
-  #[arg(long)]
+  #[pound(long)]
   pub releases:  bool,
   /// Show the changelog of the newest releases
-  #[arg(long)]
+  #[pound(long)]
   pub changelog: bool,
   /// Include the mod's discussion (JSON includes both mod and comments)
-  #[arg(long)]
+  #[pound(long)]
   pub comments:  bool,
   /// Refresh cached mod details
-  #[arg(long)]
+  #[pound(long)]
   pub refresh:   bool,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Parse)]
 pub enum GameCommand {
   /// Installed game versions
-  #[command(visible_alias = "ls")]
+  #[pound(alias = ["ls"])]
   List,
   /// Versions that can be installed
   Available {
     /// Include release candidates and pre-releases
-    #[arg(long)]
+    #[pound(long)]
     unstable: bool,
-    #[arg(long, default_value_t = 20)]
+    #[pound(long, default = "20")]
     limit:    usize,
   },
   /// Download and install a version for this computer
@@ -460,15 +538,15 @@ pub enum GameCommand {
   /// Register a game folder you installed yourself
   Add { version: String, path: PathBuf },
   /// Forget a version; files are deleted only if lithic installed it
-  #[command(visible_alias = "rm")]
+  #[pound(alias = ["rm"])]
   Remove { version: String },
   /// Download an archive or installer without installing it
   Download {
     version:  String,
-    #[arg(long, value_enum)]
+    #[pound(long)]
     platform: Option<PlatformArg>,
     /// Defaults to the download folder from settings
-    #[arg(long, value_name = "DIR")]
+    #[pound(long, value_name = "DIR")]
     dir:      Option<PathBuf>,
   },
 }
@@ -483,7 +561,7 @@ pub enum PlatformArg {
   WindowsServer,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Parse)]
 #[expect(
   clippy::struct_excessive_bools,
   reason = "command-line flags are independent toggles"
@@ -493,48 +571,48 @@ pub struct LaunchArgs {
   pub id:         Option<String>,
   /// Return after launch; a background supervisor records play time and runs
   /// hooks
-  #[arg(long)]
+  #[pound(long)]
   pub detach:     bool,
   /// Print the command instead of running it
-  #[arg(long)]
+  #[pound(long)]
   pub dry_run:    bool,
   /// Fail instead of downloading the instance's game version when it is not
   /// installed
-  #[arg(long)]
+  #[pound(long)]
   pub no_install: bool,
-  #[arg(long, hide = true, conflicts_with_all = ["detach", "dry_run"])]
+  #[pound(long, hidden, conflicts_with = [detach, dry_run])]
   pub supervised: bool,
 }
 
-#[derive(Debug, Args)]
+#[derive(Debug, Parse)]
 pub struct LogsArgs {
   pub id:    Option<String>,
   /// Lines to show
-  #[arg(short = 'n', long, default_value_t = 60)]
+  #[pound(short = 'n', long, default = "60")]
   pub lines: usize,
   /// Show the game's client-main.log instead of lithic's launch output
-  #[arg(long)]
+  #[pound(long)]
   pub game:  bool,
   /// List log files instead of printing one
-  #[arg(long)]
+  #[pound(long)]
   pub list:  bool,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Parse)]
 pub enum AccountCommand {
   /// Log in; prompts for the password and a two-factor code if needed
   Login {
-    #[arg(long)]
+    #[pound(long)]
     email:          Option<String>,
     /// Read the password from standard input
-    #[arg(long)]
+    #[pound(long)]
     password_stdin: bool,
     /// Two-factor code, if you already have one
-    #[arg(long, value_name = "CODE")]
+    #[pound(long, value_name = "CODE")]
     code:           Option<String>,
   },
   /// Known accounts
-  #[command(visible_alias = "ls")]
+  #[pound(alias = ["ls"])]
   List,
   /// Check an account's session and show what the auth server reports
   Info { account: String },
@@ -544,34 +622,34 @@ pub enum AccountCommand {
   Logout { account: String },
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Parse)]
 pub enum PackCommand {
   /// Write an instance to a pack file
   Export {
     /// Instance; defaults to the selected one
     id:          Option<String>,
-    #[arg(short, long, value_name = "FILE")]
+    #[pound(short, long, value_name = "FILE")]
     output:      Option<PathBuf>,
     /// Include mod settings (`ModConfig`)
-    #[arg(long)]
+    #[pound(long)]
     config:      bool,
     /// Put every mod file in the pack so it installs without the `ModDB`
-    #[arg(long)]
+    #[pound(long)]
     bundle_all:  bool,
-    #[arg(long)]
+    #[pound(long)]
     description: Option<String>,
   },
   /// Create a new instance from a pack file
   Import {
     file: PathBuf,
-    #[arg(long)]
+    #[pound(long)]
     name: Option<String>,
   },
   /// Show what a pack contains
   Show { file: PathBuf },
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Parse)]
 pub enum SettingsCommand {
   /// All settings
   Show,
@@ -584,31 +662,28 @@ pub enum SettingsCommand {
   /// Where lithic keeps its files
   Paths,
   /// Colours of the `list` and `search` tables
-  #[command(subcommand)]
-  Table(TableCommand),
+  Table {
+    #[pound(subcommand)]
+    command: TableCommand,
+  },
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Debug, Parse)]
 pub enum TableCommand {
   /// Current table colours
   Show,
   /// Colour a column
   Set {
-    #[arg(value_enum)]
     table:     TableName,
-    #[arg(value_enum)]
     part:      TablePart,
     column:    String,
-    #[arg(long, value_enum)]
+    #[pound(long)]
     color:     Option<CellColor>,
-    #[arg(long, value_enum)]
+    #[pound(long)]
     attribute: Option<CellAttr>,
   },
   /// Go back to the default colours
-  Reset {
-    #[arg(value_enum)]
-    table: Option<TableName>,
-  },
+  Reset { table: Option<TableName> },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -648,20 +723,13 @@ impl TablePart {
   reason = "test setup and assertions intentionally fail on error"
 )]
 mod tests {
-  use clap::CommandFactory;
+  use pound::Parse;
 
   use super::*;
 
   #[test]
-  fn definition_is_consistent() {
-    Cli::command().debug_assert();
-  }
-
-  #[test]
   fn global_flags_work_after_subcommands() {
-    let cli =
-      Cli::try_parse_from(["lithic", "list", "-v", "--json", "-i", "x"])
-        .unwrap();
+    let cli = Cli::try_parse_from(["list", "-v", "--json", "-i", "x"]).unwrap();
     assert_eq!(cli.global.verbose, 1);
     assert!(cli.global.json);
     assert_eq!(cli.global.instance.as_deref(), Some("x"));
@@ -669,15 +737,13 @@ mod tests {
 
   #[test]
   fn hyphenated_game_args_are_accepted() {
-    let cli = Cli::try_parse_from([
-      "lithic",
-      "instance",
-      "edit",
-      "--args",
-      "-x --connect host",
-    ])
-    .unwrap();
-    let Command::Instance(InstanceCommand::Edit(edit)) = cli.command else {
+    let cli =
+      Cli::try_parse_from(["instance", "edit", "--args", "-x --connect host"])
+        .unwrap();
+    let Command::Instance {
+      command: InstanceCommand::Edit { args: edit },
+    } = cli.command
+    else {
       panic!("wrong command");
     };
     assert_eq!(edit.args.as_deref(), Some("-x --connect host"));

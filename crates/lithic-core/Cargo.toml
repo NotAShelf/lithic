@@ -17,6 +17,7 @@ html2text = { workspace = true }
 keyring = { workspace = true, optional = true }
 lenient_semver = { workspace = true }
 md-5 = { workspace = true }
+misstep = { workspace = true }
 reqwest = { workspace = true, features = [ "json", "default-tls" ] }
 rusqlite = { workspace = true, features = [ "backup", "blob", "bundled" ] }
 semver = { workspace = true }
@@ -26,7 +27,6 @@ serde_json5 = { workspace = true }
 shell-words = { workspace = true }
 tar = { workspace = true }
 tempfile = { workspace = true }
-thiserror = { workspace = true }
 tokio = { workspace = true, features = [
   "fs",
   "rt-multi-thread",
