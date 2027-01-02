@@ -51,6 +51,10 @@ const KEYS: &[(&str, &str)] = &[
     "game.shader_cache",
     "give the game its own GL shader cache on Linux and BSD (true/false)",
   ),
+  (
+    "game.show_unstable",
+    "include pre-release game versions (true/false)",
+  ),
   ("gui.theme_mode", "system, light, dark or preset"),
   ("gui.theme_preset", "theme used when theme_mode is preset"),
   ("gui.initial_page", "page the GUI opens on"),
@@ -186,6 +190,7 @@ fn get(s: &Settings, key: &str) -> String {
     "game.download_dir" => path(&s.game.download_dir),
     "game.log_history" => s.game.log_history.to_string(),
     "game.shader_cache" => s.game.shader_cache.to_string(),
+    "game.show_unstable" => s.game.show_unstable.to_string(),
     "gui.theme_mode" => s.gui.theme_mode.clone(),
     "gui.theme_preset" => s.gui.theme_preset.clone(),
     "gui.initial_page" => s.gui.initial_page.clone(),
@@ -265,6 +270,9 @@ fn set(
     },
     "game.shader_cache" => {
       s.game.shader_cache = flag(value, d.game.shader_cache)?;
+    },
+    "game.show_unstable" => {
+      s.game.show_unstable = flag(value, d.game.show_unstable)?;
     },
     "gui.theme_mode" => {
       let mode = text(value, &d.gui.theme_mode).to_ascii_lowercase();

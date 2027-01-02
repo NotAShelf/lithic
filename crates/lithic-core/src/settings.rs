@@ -80,24 +80,27 @@ impl Default for BackupSettings {
 #[serde(default)]
 pub struct GameSettings {
   /// Where downloaded game builds are unpacked. Defaults to `<data>/game`.
-  pub install_dir:  Option<PathBuf>,
+  pub install_dir:   Option<PathBuf>,
   /// Where `lithic game download` saves archives. Defaults to the user's
   /// download directory.
-  pub download_dir: Option<PathBuf>,
+  pub download_dir:  Option<PathBuf>,
   /// Launch logs kept per instance, including the current launch; zero keeps
   /// all.
-  pub log_history:  usize,
+  pub log_history:   usize,
   /// Give the GL driver a shader cache under lithic's cache directory.
-  pub shader_cache: bool,
+  pub shader_cache:  bool,
+  /// Include pre-release game versions in version menus and `game available`.
+  pub show_unstable: bool,
 }
 
 impl Default for GameSettings {
   fn default() -> Self {
     Self {
-      install_dir:  None,
-      download_dir: None,
-      log_history:  10,
-      shader_cache: true,
+      install_dir:   None,
+      download_dir:  None,
+      log_history:   10,
+      shader_cache:  true,
+      show_unstable: false,
     }
   }
 }
