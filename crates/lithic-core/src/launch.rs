@@ -232,6 +232,11 @@ impl Lithic {
     }
     args.extend(instance.launch.args.iter().cloned());
 
+    let cwd = exe
+      .parent()
+      .filter(|parent| !parent.as_os_str().is_empty())
+      .map_or_else(|| install.path.clone(), Path::to_path_buf);
+
     let (program, args) = match instance.launch.wrapper.split_first() {
       Some((wrapper, wrapper_args)) => {
         let mut all = wrapper_args.to_vec();
@@ -267,7 +272,7 @@ impl Lithic {
     Ok(LaunchSpec {
       program,
       args,
-      cwd: install.path,
+      cwd,
       env,
     })
   }

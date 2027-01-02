@@ -28,6 +28,10 @@ use crate::{
 pub const MANIFEST_URL: &str =
   "https://api.vintagestory.at/stable-unstable.json";
 const MANIFEST_MAX_AGE_MS: i64 = 6 * 3_600_000;
+/// Bumped when parsing changes so older cached release lists are refreshed.
+const MANIFEST_SCHEMA: u32 = 1;
+
+mod macos;
 
 /// Artifact kinds in the release list.
 #[derive(
@@ -81,7 +85,15 @@ impl Platform {
 
   #[must_use]
   pub fn from_key(key: &str) -> Option<Self> {
-    Self::ALL.into_iter().find(|p| p.key() == key)
+    match key {
+      "linux" => Some(Self::Linux),
+      "windows" => Some(Self::Windows),
+      "mac-x64" | "mac-x64dmg" => Some(Self::MacX64),
+      "mac-arm64" | "mac-arm64dmg" => Some(Self::MacArm64),
+      "linuxserver" => Some(Self::LinuxServer),
+      "windowsserver" => Some(Self::WindowsServer),
+      _ => None,
+    }
   }
 
   /// The client build for the machine lithic runs on.
@@ -112,6 +124,13 @@ pub struct Artifact {
   pub size:     Option<String>,
 }
 
+impl Artifact {
+  #[must_use]
+  pub fn is_dmg(&self) -> bool {
+    self.filename.to_ascii_lowercase().ends_with(".dmg")
+  }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Release {
   pub version:   String,
@@ -127,6 +146,8 @@ impl Release {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Manifest {
+  #[serde(default)]
+  pub schema:     u32,
   pub fetched_at: i64,
   /// Newest first.
   pub releases:   Vec<Release>,
@@ -143,37 +164,52 @@ impl Manifest {
     let mut releases: Vec<Release> = root
       .into_iter()
       .map(|(version, entry)| {
-        let artifacts = entry
-          .as_object()
-          .map(|o| {
-            o.iter()
-              .filter_map(|(key, a)| {
-                let platform = Platform::from_key(key)?;
-                let url = a
-                  .pointer("/urls/cdn")
-                  .or_else(|| a.pointer("/urls/local"))?
-                  .as_str()?;
-                Some((platform, Artifact {
-                  filename: a.get("filename")?.as_str()?.to_string(),
-                  url:      url.to_string(),
-                  md5:      a
-                    .get("md5")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string),
-                  size:     a
-                    .get("filesize")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string),
-                }))
-              })
-              .collect()
-          })
-          .unwrap_or_default();
+        let mut artifacts: BTreeMap<Platform, Artifact> = BTreeMap::new();
+        if let Some(o) = entry.as_object() {
+          for (key, a) in o {
+            let Some(platform) = Platform::from_key(key) else {
+              continue;
+            };
+            let Some(url) = a
+              .pointer("/urls/cdn")
+              .or_else(|| a.pointer("/urls/local"))
+              .and_then(Value::as_str)
+            else {
+              continue;
+            };
+            let Some(filename) = a
+              .get("filename")
+              .and_then(Value::as_str)
+              .map(ToString::to_string)
+            else {
+              continue;
+            };
+            let artifact = Artifact {
+              filename,
+              url: url.to_string(),
+              md5: a
+                .get("md5")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+              size: a
+                .get("filesize")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            };
+            if artifacts.get(&platform).is_some_and(|a| !a.is_dmg())
+              && artifact.is_dmg()
+            {
+              continue;
+            }
+            artifacts.insert(platform, artifact);
+          }
+        }
         Release { version, artifacts }
       })
       .collect();
     releases.sort_by(|a, b| version::compare(&b.version, &a.version));
     Ok(Self {
+      schema: MANIFEST_SCHEMA,
       fetched_at: now_ms(),
       releases,
     })
@@ -250,6 +286,11 @@ pub fn find_executable(dir: &Path) -> Option<(PathBuf, Vec<String>)> {
     let exe = dir.join("Vintagestory.exe");
     return exe.is_file().then(|| (exe, Vec::new()));
   }
+  if cfg!(target_os = "macos")
+    && let Some(exe) = macos::app_executable(dir)
+  {
+    return Some((exe, Vec::new()));
+  }
   let native = dir.join("Vintagestory");
   if native.is_file() {
     return Some((native, Vec::new()));
@@ -287,6 +328,7 @@ impl Lithic {
     let cached: Option<Manifest> = fsutil::read_json(&path).ok().flatten();
     if freshness == Freshness::Cached
       && let Some(m) = &cached
+      && m.schema >= MANIFEST_SCHEMA
       && now_ms() - m.fetched_at < MANIFEST_MAX_AGE_MS
     {
       return Ok(m.clone());
@@ -498,10 +540,14 @@ impl Lithic {
         run_windows_installer(&archive, &work).await?;
       } else {
         reporter.step(Step::Extracting);
-        let (a, w) = (archive.clone(), work.clone());
-        spawn_blocking(move || extract_tar_gz(&a, &w))
-          .await
-          .map_err(|e| Error::invalid(format!("extraction failed: {e}")))??;
+        if artifact.is_dmg() {
+          macos::extract_dmg(&archive, &work).await?;
+        } else {
+          let (a, w) = (archive.clone(), work.clone());
+          spawn_blocking(move || extract_tar_gz(&a, &w))
+            .await
+            .map_err(|e| Error::invalid(format!("extraction failed: {e}")))??;
+        }
       }
       let game_dir = locate_game_dir(&work).ok_or_else(|| {
         Error::invalid(
@@ -658,6 +704,23 @@ mod tests {
       "1.22.0-rc.10": {"linux": {"filename": "rc.tar.gz", "urls": {"local": "https://local/rc.tar.gz"}}},
       "1.9.14": {"linux": {"filename": "vs_archive_1.9.14.tar.gz", "urls": {"cdn": "https://cdn/vs_archive_1.9.14.tar.gz"}}}
    }"#;
+
+  #[test]
+  fn dmg_artifacts_map_to_their_platforms() {
+    let m = Manifest::parse(
+      r#"{"1.23.0-rc.1": {
+           "mac-arm64dmg": {"filename": "vs.dmg", "urls": {"cdn": "https://cdn/vs.dmg"}},
+           "mac-x64dmg": {"filename": "vs-x64.dmg", "urls": {"cdn": "https://cdn/vs-x64.dmg"}},
+           "linux": {"filename": "vs.tar.gz", "urls": {"cdn": "https://cdn/vs.tar.gz"}}
+         }}"#,
+    )
+    .unwrap();
+    let r = m.release("1.23.0-rc.1").unwrap();
+    assert_eq!(r.artifacts[&Platform::MacArm64].filename, "vs.dmg");
+    assert!(r.artifacts[&Platform::MacArm64].is_dmg());
+    assert_eq!(r.artifacts[&Platform::MacX64].filename, "vs-x64.dmg");
+    assert!(!r.artifacts[&Platform::Linux].is_dmg());
+  }
 
   #[test]
   fn manifest_parsing_and_order() {
