@@ -428,6 +428,7 @@ async fn game_install_contains_server_supplied_archive_names() {
     .files
     .insert("game.tar.gz".into(), bytes);
   let manifest = game::Manifest {
+    schema:     1,
     fetched_at: fsutil::now_ms(),
     releases:   vec![game::Release {
       version:   "1.21.5".into(),

@@ -212,6 +212,16 @@ impl Shared {
     self.running.contains_key(id) || self.launching.contains(id)
   }
 
+  /// Updates the shared "show pre-releases" preference and persists it.
+  pub fn set_show_unstable(&mut self, on: bool) -> Task<Message> {
+    self.settings.game.show_unstable = on;
+    let lithic = self.lithic.clone();
+    Task::perform(
+      blocking(move || lithic.update_settings(|s| s.game.show_unstable = on)),
+      Message::SettingSaved,
+    )
+  }
+
   /// The instance mods go into unless the user picks another: the selected
   /// one, else the first.
   pub fn default_instance(&self) -> Option<&Instance> {
@@ -353,6 +363,7 @@ pub enum Message {
   OpDone(String, Result<Outcome, String>),
   CancelOp(String),
 
+  SettingSaved(Result<(), String>),
   Toast(notify::Message),
   Open(String),
   CloseRequested(window::Id),
@@ -525,6 +536,13 @@ impl App {
       },
       Message::Loaded(Err(e)) => {
         self.shared.toasts.error(t("load-failed"), Some(e))
+      },
+      Message::SettingSaved(Ok(())) => Task::none(),
+      Message::SettingSaved(Err(error)) => {
+        self
+          .shared
+          .toasts
+          .error(t("settings-save-failed"), Some(error))
       },
       Message::ReloadManifest => {
         let lithic = self.shared.lithic.clone();
