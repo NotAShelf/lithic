@@ -34,7 +34,6 @@ use crate::{
 
 #[derive(Debug, Default)]
 pub struct State {
-  show_unstable:  bool,
   selected:       Option<String>,
   add_version:    String,
   add_path:       Option<PathBuf>,
@@ -72,7 +71,9 @@ impl State {
     shared: &mut Shared,
   ) -> Task<AppMessage> {
     match message {
-      Message::ShowUnstable(on) => self.show_unstable = on,
+      Message::ShowUnstable(on) => {
+        return shared.set_show_unstable(on);
+      },
       Message::Select(v) => self.selected = Some(v),
       Message::Install => {
         let Some(version) = self.selected.take() else {
@@ -284,10 +285,11 @@ impl State {
     let Some(platform) = Platform::host_client() else {
       return widget::notice(text(t("games-unsupported-os")), Tone::Warn);
     };
+    let show_unstable = shared.settings.game.show_unstable;
     let versions: Vec<String> = manifest
       .releases
       .iter()
-      .filter(|r| self.show_unstable || !r.is_prerelease())
+      .filter(|r| show_unstable || !r.is_prerelease())
       .filter(|r| r.artifacts.contains_key(&platform))
       .filter(|r| !shared.installs.iter().any(|i| i.version == r.version))
       .map(|r| r.version.clone())
@@ -311,7 +313,7 @@ impl State {
             Some(t("games-install-hint"))
           ),
           space::horizontal(),
-          toggler(self.show_unstable)
+          toggler(shared.settings.game.show_unstable)
             .label(t("games-show-unstable"))
             .on_toggle(Message::ShowUnstable),
         ]

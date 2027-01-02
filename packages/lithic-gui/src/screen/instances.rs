@@ -47,6 +47,7 @@ impl fmt::Display for GameChoice {
 }
 
 /// Installed versions first, then the stable releases that can be installed.
+/// Pre-releases follow the shared "Show pre-releases" setting.
 pub fn game_choices(shared: &Shared) -> Vec<GameChoice> {
   let mut out: Vec<GameChoice> = shared
     .installs
@@ -59,11 +60,12 @@ pub fn game_choices(shared: &Shared) -> Vec<GameChoice> {
     })
     .collect();
   if let Some(manifest) = &shared.manifest {
+    let show_unstable = shared.settings.game.show_unstable;
     out.extend(
       manifest
         .releases
         .iter()
-        .filter(|r| !r.is_prerelease())
+        .filter(|r| show_unstable || !r.is_prerelease())
         .filter(|r| !shared.installs.iter().any(|i| i.version == r.version))
         .take(12)
         .map(|r| {
@@ -704,12 +706,17 @@ mod tests {
       path:    game,
       managed: true,
     });
-    let manifest = Manifest::parse(
-         r#"{"1.22.7": {"linux": {"filename": "a", "urls": {"cdn": "u"}}},
-             "1.21.5": {"linux": {"filename": "b", "urls": {"cdn": "u"}}},
-             "1.22.8-rc.1": {"linux": {"filename": "c", "urls": {"cdn": "u"}}}}"#,
-      )
-      .unwrap();
+    let platform = if cfg!(target_os = "macos") {
+      "mac-arm64"
+    } else {
+      "linux"
+    };
+    let manifest = Manifest::parse(&format!(
+      r#"{{"1.22.7": {{"{platform}": {{"filename": "a", "urls": {{"cdn": "u"}}}}}},
+             "1.21.5": {{"{platform}": {{"filename": "b", "urls": {{"cdn": "u"}}}}}},
+             "1.22.8-rc.1": {{"{platform}": {{"filename": "c", "urls": {{"cdn": "u"}}}}}}}}"#
+    ))
+    .unwrap();
     shared.manifest = Some(manifest);
     let choices = game_choices(&shared);
     let versions: Vec<(&str, bool)> = choices
@@ -717,6 +724,10 @@ mod tests {
       .map(|c| (c.version.as_str(), c.installed))
       .collect();
     assert_eq!(versions, [("1.21.5", true), ("1.22.7", false)]);
+
+    shared.settings.game.show_unstable = true;
+    let choices = game_choices(&shared);
+    assert!(choices.iter().any(|c| c.version == "1.22.8-rc.1"));
 
     fs::remove_file(executable).unwrap();
     let choices = game_choices(&shared);
